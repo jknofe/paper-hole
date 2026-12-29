@@ -3,6 +3,9 @@
  * black hole. Run by hand: node scripts/make-art.mjs. The PNG icons in public/
  * are screenshots of the icons in a browser.
  *
+ * The documents come in from outside the picture at 10 o'clock and go around one
+ * and a half times. The icon shows 16, the wide space.svg has more on the way in.
+ *
  * Lengths are in radii of the hole. Outside of ISCO, the last stable orbit at 3,
  * the documents drift inwards slowly. Inside they fall on the exact path of a
  * free fall from there, r = 6M / (1 + 12 / phi^2), Mummery & Balbus 2022,
@@ -13,12 +16,13 @@
  */
 import { writeFileSync } from 'node:fs';
 
-const TILT = 0.74;
-const TURN = (-17 * Math.PI) / 180;
-const COUNT = 16;
+/** Seen from 30 degrees above the disk. */
+const TILT = Math.sin(Math.PI / 6);
 const ISCO = 3;
 const TIDE = 2.5;
 const END = 1.1;
+/** Distance of the eye: far documents get smaller. */
+const EYE = 16;
 
 const n = (value) => String(Math.round(value * 10) / 10);
 const smooth = (from, to, value) => {
@@ -40,21 +44,22 @@ const drift = (r, pitch) =>
   pitch * r + (r < ISCO ? 2 * Math.SQRT2 * r * r * (1 / (2 * r) - 1 / (2 * ISCO)) ** 1.5 : 0);
 const stretch = (r) => 1 + (TIDE / r) ** 3;
 
-function scene({ cx, cy, size, angle, pitch, gap, width, height, seed }) {
+function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, height, count, seed }) {
   const rand = random(seed);
 
+  const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
   /**
    * A point of the plane on the picture, with a little perspective. Close to the
    * hole its light is bent outwards, so that r = 1 is the edge all around.
    */
   const project = ([x, y]) => {
-    const near = 1 / (1 - (y * Math.sqrt(1 - TILT ** 2)) / 22);
+    const near = 1 / (1 - (y * Math.sqrt(1 - TILT ** 2)) / EYE);
     const [px, py] = [x * near, y * near * TILT];
     const r = Math.hypot(x, y);
-    const bent = size * (1 + (r / Math.hypot(px, py) - 1) / Math.max(r, 1) ** 2.5);
+    const bent = size * (1 + (r / Math.hypot(px, py) - 1) / Math.max(r, 1) ** 1.6);
     return [
-      cx + bent * (px * Math.cos(TURN) - py * Math.sin(TURN)),
-      cy + bent * (px * Math.sin(TURN) + py * Math.cos(TURN)),
+      cx + bent * (px * cos - py * sin),
+      cy + bent * (px * sin + py * cos),
     ];
   };
   const path = (points, close = true) =>
@@ -67,14 +72,16 @@ function scene({ cx, cy, size, angle, pitch, gap, width, height, seed }) {
     const steps = 200;
     const points = [];
     for (let i = 0; i <= steps; i++) {
-      const drop = drift(r, pitch);
+      // Before they are caught, the documents come in on an open orbit, a hyperbola.
+      const before = Math.max(0, angle - phi - join);
+      const drop = drift(r, pitch) + (r * open * Math.sin(before)) / (1 + open * Math.cos(before));
       const slope = Math.hypot(drop, r);
       points.push({ r, phi, out: r / slope, ahead: drop / slope });
       middle.push([r * Math.cos(phi), r * Math.sin(phi)]);
       if (i === steps) break;
-      const turn = (stretch(r) * material) / steps / slope;
-      r += drop * turn;
-      phi -= turn;
+      const step = (stretch(r) * material) / steps / slope;
+      r += drop * step;
+      phi -= step;
     }
     return points;
   }
@@ -115,7 +122,7 @@ function scene({ cx, cy, size, angle, pitch, gap, width, height, seed }) {
   }
 
   const sheets = [];
-  for (let i = 0; i < COUNT; i++) {
+  for (let i = 0; i < count; i++) {
     sheets.unshift(sheet(i === 0));
     walk(gap);
   }
@@ -182,7 +189,7 @@ const svg = (width, height, defs, body) =>
 const save = (name, content) =>
   writeFileSync(new URL(`../public/${name}`, import.meta.url), content);
 
-const icon = scene({ cx: 500, cy: 520, size: 116, angle: 2.9, pitch: 0.045, gap: 0.24, width: 0.8, height: 1.02, seed: 7 });
+const icon = scene({ cx: 478, cy: 560, size: 106, turn: 0.1, angle: 0.8, join: 7.72, open: 1.3, pitch: 0.1, gap: 0.27, width: 0.98, height: 1.29, count: 16, seed: 7 });
 const sky = `<path fill="#080a18" d="M0 0H1024V1024H0Z"/><g fill="#fff">${stars(70, 1024, 1024, icon.rand)}</g>`;
 const rim = '<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#8d9098"/><stop offset=".4" stop-color="#3a3c44"/><stop offset="1" stop-color="#55575f"/></linearGradient>';
 const box = 'x="38" y="38" width="948" height="948" rx="214"';
@@ -191,6 +198,6 @@ save('icon.svg', svg(1024, 1024, `${icon.defs}${rim}<clipPath id="box"><rect ${b
 // Without corners, for systems that cut their own: the source of icon-full-512.png.
 save('../scripts/icon-full.svg', svg(1024, 1024, icon.defs, sky + icon.art));
 
-const space = scene({ cx: 1200, cy: 705, size: 118, angle: 2.9, pitch: 0.045, gap: 0.24, width: 0.8, height: 1.02, seed: 11 });
+const space = scene({ cx: 1200, cy: 720, size: 118, turn: 0.22, angle: 0.8, join: 7.72, open: 1.3, pitch: 0.1, gap: 0.24, width: 0.8, height: 1.02, count: 30, seed: 11 });
 save('space.svg', svg(2400, 1500, space.defs,
   `<path fill="#080a18" d="M0 0H2400V1500H0Z"/><g fill="#fff">${stars(260, 2400, 1500, space.rand)}</g>${space.art}`));
