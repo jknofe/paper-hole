@@ -11,8 +11,8 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .importing import NotAPdf, save
-from .index import Scanner, connect, file_hash
+from .importing import Library, NotAPdf
+from .index import Scanner, connect
 from .search import search
 
 # The file may change on a rescan; its URL then carries a new version.
@@ -24,8 +24,13 @@ mimetypes.add_type("text/javascript", ".mjs")
 
 
 def create_app(
-    root: Path, data: Path, static: Path | None = None, imports: Path | None = None
+    root: Path,
+    data: Path,
+    static: Path | None = None,
+    own: Path | None = None,
+    inbox: Path | None = None,
 ) -> FastAPI:
+    """own is the folder inside root for imported PDFs; inbox is emptied into it."""
     scanner = Scanner(root, data)
 
     @asynccontextmanager
@@ -77,24 +82,9 @@ def create_app(
         scanner.start()
         return scanner.status()
 
-    if imports:
-        # Imports of this run by content; the index knows them only after a scan.
-        imported: dict[str, Path] = {}
-
-        def is_copy(pdf: Path) -> bool:
-            """Whether another file in the library has the same bytes."""
-            content = file_hash(pdf)
-            if content is None:
-                return False
-            with connect(scanner.database) as db:
-                rows = db.execute("SELECT path FROM documents WHERE hash = ?", (content,))
-                others = {root / row["path"] for row in rows}
-            others.add(imported.get(content, pdf))
-            # Read again: the file may be gone or changed since the scan.
-            if any(other != pdf and file_hash(other) == content for other in others):
-                return True
-            imported[content] = pdf
-            return False
+    if own:
+        library = Library(scanner, own, inbox)
+        scanner.before_scan = library.collect
 
         @app.post("/api/import", status_code=201)
         async def import_pdf(
@@ -111,12 +101,10 @@ def create_app(
                 raise HTTPException(415)
             try:
                 name = unquote(x_file_name)
-                pdf = await save(imports, name, year, month, modified / 1000, request.stream())
+                added = await library.upload(name, year, month, modified / 1000, request.stream())
             except NotAPdf:
                 raise HTTPException(415) from None
-            if is_copy(pdf):
-                # Only the upload from just now; the file that was there stays.
-                pdf.unlink()
+            if not added:
                 response.status_code = 200
 
     if static:
@@ -135,5 +123,6 @@ def app() -> FastAPI:
         Path(os.environ.get("LIBRARY_ROOT", "/library")),
         Path(os.environ.get("DATA_DIR", "/data")),
         Path(os.environ.get("STATIC_DIR", "/app/static")),
-        Path(os.environ.get("IMPORT_ROOT", "/library/import")),
+        Path(os.environ.get("OWN_ROOT", "/library/own")),
+        Path(os.environ.get("IMPORT_ROOT", "/import")),
     )

@@ -37,6 +37,7 @@ const en = {
     'no folder': 'The PDF folder is not available.',
     folders: 'Some folders could not be read.',
     documents: 'Some documents could not be indexed.',
+    import: 'Some files in the import folder could not be imported.',
   },
 };
 
@@ -79,6 +80,7 @@ const de: Texts = {
     'no folder': 'Der PDF-Ordner ist nicht verfügbar.',
     folders: 'Einige Ordner konnten nicht gelesen werden.',
     documents: 'Einige Dokumente konnten nicht eingelesen werden.',
+    import: 'Einige Dateien im Import-Ordner konnten nicht importiert werden.',
   },
 };
 

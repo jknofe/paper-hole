@@ -8,6 +8,9 @@ services:
     image: paper-hole
     ports:
       - "127.0.0.1:8080:8080"
+    environment:
+      # The month folder of an import follows this time zone.
+      TZ: ${TZ:-Europe/Berlin}
     volumes:
       - type: bind
         source: ${PDF_DIR:-${HOME}/paper-hole-pdfs}
@@ -16,8 +19,13 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ${LIBRARY_DIR:-${HOME}/paper-hole-library}
+        target: /library/own
+        bind:
+          create_host_path: true
+      - type: bind
         source: ${IMPORT_DIR:-${HOME}/paper-hole-import}
-        target: /library/import
+        target: /import
         bind:
           create_host_path: true
       - data:/data

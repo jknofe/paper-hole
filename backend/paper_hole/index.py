@@ -6,7 +6,7 @@ import os
 import sqlite3
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -178,6 +178,8 @@ class Scanner:
         self.root = root
         self.database = data / "index.sqlite"
         self.thumbs = data / "thumbs"
+        # Brings in new files first; False if some could not be imported.
+        self.before_scan: Callable[[], bool] = lambda: True
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._again = False
@@ -229,6 +231,8 @@ class Scanner:
         if not self.root.is_dir():
             self._update(error="no folder")
             return
+        if not self.before_scan():
+            self._update(error="import")
         found, errors = find_pdfs(self.root)
         with connect(self.database) as db:
             known = {row["path"]: row for row in db.execute("SELECT * FROM documents")}

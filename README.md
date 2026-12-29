@@ -26,29 +26,38 @@ In Chrome, the page can be installed as an app: menu, "Cast, save and share",
 | Setting | Default | Use |
 | --- | --- | --- |
 | `PDF_DIR` | `~/paper-hole-pdfs` | your existing PDFs, only read, must exist |
-| `IMPORT_DIR` | `~/paper-hole-import` | imported PDFs, created if missing |
+| `LIBRARY_DIR` | `~/paper-hole-library` | the app's own folder for imported PDFs, created if missing |
+| `IMPORT_DIR` | `~/paper-hole-import` | drop PDFs here; emptied by the import, created if missing |
 
 To choose other folders, put them in a `.env` file next to `compose.yaml` and
 run `docker compose up -d` again:
 
 ```sh
 PDF_DIR=/Users/me/Documents/scans
-IMPORT_DIR=/Users/me/Documents/paper-hole
+LIBRARY_DIR=/Users/me/Documents/paper-hole
+IMPORT_DIR=/Users/me/Desktop/import
 ```
 
-The app shows both folders as one list. Neither may be inside the other, or an
-import can take its own file for a copy.
+The app shows `PDF_DIR` and `LIBRARY_DIR` as one list. None of the three folders
+may be inside another.
 
 Files with exactly the same content are listed once, with the oldest date. The
 copies stay in the folders.
 
 ## Import
 
-The Import button is below the list while the search bar is empty. A PDF is
-saved as `<IMPORT_DIR>/<year>/<month>/<name>.pdf`, by its own modification date,
-which it keeps. If the name is taken, the new file gets a number. A PDF
-whose exact content is already in one of the folders is not saved again. Nothing
-is overwritten or deleted.
+There are two ways to import:
+
+- Put PDFs or folders with PDFs into `IMPORT_DIR` and press Rescan. Each PDF is
+  copied, the copy is checked, and then the PDF is deleted from `IMPORT_DIR`.
+  Other files stay there.
+- Use the Import button, below the list while the search bar is empty. The files
+  you pick are copied and stay where they are.
+
+A PDF is saved as `<LIBRARY_DIR>/<year>/<month>/<name>.pdf`, by its own
+modification date (time zone `TZ`, default `Europe/Berlin`), which it keeps. If the name is taken, the new file gets a number. A PDF
+whose exact content is already in the list is not saved again. Nothing in
+`PDF_DIR` or `LIBRARY_DIR` is overwritten or deleted.
 
 ## Rescan
 
