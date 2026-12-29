@@ -4,7 +4,7 @@
  * are screenshots of the icons in a browser.
  *
  * The documents follow one spiral, which goes on outwards until it leaves the
- * picture, wherever that is. The icon shows 16, the wide space.svg has more.
+ * picture: the icon on the left with 16 documents, space.svg at the bottom.
  *
  * Lengths are in radii of the hole. Outside of ISCO, the last stable orbit at 3,
  * the documents drift inwards slowly, by the same share of r on each turn, like
@@ -329,6 +329,8 @@ save('icon.svg', svg(1024, 1024, `${icon.defs}${rim}<clipPath id="box"><rect ${f
 // Without corners, for systems that cut their own: the source of icon-full-512.png.
 save('../scripts/icon-full.svg', svg(1024, 1024, icon.defs, sky + icon.art));
 
-const space = scene({ cx: 1200, cy: 750, size: 108, turn: 0.22, angle: 3.75, pitch: 0.096, gap: 0.24, width: 0.8, height: 1.02, count: 83, seed: 11 });
-save('space.svg', svg(2400, 1500, space.defs,
-  `<path fill="#08061a" d="M0 0H2400V1500H0Z"/><g fill="#fff">${stars(260, 2400, 1500, space.rand)}</g>${space.art}`));
+// The app puts the lower edge of this picture on the lower edge of the window:
+// there the spiral ends. The sky above is high enough for narrow windows.
+const space = scene({ cx: 1200, cy: 1450, size: 108, turn: 0.22, angle: 3.75, pitch: 0.096, gap: 0.24, width: 0.8, height: 1.02, count: 42, seed: 11 });
+save('space.svg', svg(2400, 2000, space.defs,
+  `<path fill="#08061a" d="M0 0H2400V2000H0Z"/><g fill="#fff">${stars(350, 2400, 2000, space.rand)}</g>${space.art}`));
