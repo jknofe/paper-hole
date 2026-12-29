@@ -195,7 +195,7 @@ class Scanner:
             self._scan()
         except Exception:
             log.exception("scan failed")
-            self._update(error="The scan failed, see the container log.")
+            self._update(error="failed")
         finally:
             with self._lock:
                 self._status["running"] = False
@@ -203,7 +203,7 @@ class Scanner:
 
     def _scan(self) -> None:
         if not self.root.is_dir():
-            self._update(error="The PDF folder is not available.")
+            self._update(error="no folder")
             return
         found, errors = find_pdfs(self.root)
         with connect(self.database) as db:
@@ -211,7 +211,7 @@ class Scanner:
             # A folder that could not be listed must not empty the index.
             if errors:
                 log.warning("%d folders or files could not be read", len(errors))
-                self._update(error="Some folders could not be read.")
+                self._update(error="folders")
             else:
                 for path in known.keys() - found.keys():
                     remove(db, known[path]["id"])
@@ -229,7 +229,7 @@ class Scanner:
             except Exception:
                 # The file name is private and stays out of the log.
                 log.exception("one document could not be indexed")
-                self._update(error="Some documents could not be indexed.")
+                self._update(error="documents")
             self._update(done=done)
         with connect(self.database) as db:
             db.execute("DELETE FROM words WHERE id NOT IN (SELECT word_id FROM postings)")

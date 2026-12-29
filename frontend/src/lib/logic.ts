@@ -98,10 +98,42 @@ export function title(name: string): string {
   return name.replace(/\.pdf$/i, '');
 }
 
-const dates = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+export interface Month {
+  key: string;
+  hits: { hit: Hit; position: number }[];
+}
 
-export function date(milliseconds: number): string {
-  return dates.format(milliseconds);
+export interface Year {
+  key: string;
+  months: Month[];
+}
+
+/** Keys of the year and the month a document is listed under. */
+export function dateKeys(hit: Hit): [string, string] {
+  const day = new Date(hit.modified);
+  const year = String(day.getFullYear());
+  return [year, `${year}-${day.getMonth() + 1}`];
+}
+
+/** Order of the date tree: newest year first, January to December within a year. */
+export function treeOrder(hits: Hit[]): Hit[] {
+  const year = (hit: Hit) => new Date(hit.modified).getFullYear();
+  return [...hits].sort((a, b) => year(b) - year(a) || a.modified - b.modified);
+}
+
+/** A list in tree order as year > month > documents. */
+export function byDate(hits: Hit[]): Year[] {
+  const years: Year[] = [];
+  hits.forEach((hit, position) => {
+    const [year, month] = dateKeys(hit);
+    if (years.at(-1)?.key !== year) years.push({ key: year, months: [] });
+    const { months } = years[years.length - 1];
+    if (months.at(-1)?.key !== month) {
+      months.push({ key: month, hits: [] });
+    }
+    months[months.length - 1].hits.push({ hit, position });
+  });
+  return years;
 }
 
 export function fileUrl(hit: Hit): string {

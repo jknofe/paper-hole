@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import Icon from './lib/Icon.svelte';
+  import { date, language, monthName, t, type ScanError } from './lib/i18n';
   import {
-    date,
+    byDate,
+    dateKeys,
     fileUrl,
     keyAction,
     latestOnly,
@@ -13,6 +15,7 @@
     step,
     storedTheme,
     title,
+    treeOrder,
     type Hit,
     type Results,
     type Theme,
@@ -28,14 +31,13 @@
     next: 'm6 3 5 5-5 5',
     download: 'M8 2v8M4.8 7 8 10.2 11.2 7M2.8 13.5h10.4',
   };
-  const themes: [Theme, string, string][] = [
+  const themes: [Theme, string][] = [
     [
       'light',
-      'Light',
       'M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6ZM8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9',
     ],
-    ['system', 'System', 'M3.2 2.8h9.6a1.4 1.4 0 0 1 1.4 1.4v5.6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4V4.2a1.4 1.4 0 0 1 1.4-1.4ZM5.8 13.8h4.4'],
-    ['dark', 'Dark', 'M13.4 9.6A5.8 5.8 0 0 1 6.4 2.6a5.8 5.8 0 1 0 7 7z'],
+    ['system', 'M3.2 2.8h9.6a1.4 1.4 0 0 1 1.4 1.4v5.6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4V4.2a1.4 1.4 0 0 1 1.4-1.4ZM5.8 13.8h4.4'],
+    ['dark', 'M13.4 9.6A5.8 5.8 0 0 1 6.4 2.6a5.8 5.8 0 1 0 7 7z'],
   ];
 
   let query = $state('');
@@ -46,7 +48,7 @@
   let loaded = $state(false);
   let failure = $state('');
   let full = $state(false);
-  let scan = $state({ running: false, done: 0, total: 0, error: null as string | null, finished: 0 });
+  let scan = $state({ running: false, done: 0, total: 0, error: null as ScanError | null, finished: 0 });
   let view = $state<ViewState>({ page: 0, pages: 0, failed: false });
   let theme = $state(storedTheme(localStorage.getItem('theme')));
 
@@ -57,6 +59,10 @@
 
   const current = $derived<Hit | null>(hits[index] ?? null);
   const parts = $derived(splitSimilar(hits));
+  // Without a search there is no percentage: the list is a tree by date.
+  const years = $derived(current?.match === null ? byDate(hits) : []);
+  /** Which years and months of the tree are open, by key. */
+  const open = $state<Record<string, boolean>>({});
 
   $effect(() => {
     document.documentElement.dataset.theme = theme;
@@ -68,6 +74,7 @@
     const ahead = neighbours(hits, index);
     const shown = preview;
     untrack(() => void shown?.show(hit, ahead));
+    if (hit) for (const key of dateKeys(hit)) open[key] = true;
     void tick().then(() =>
       list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' }),
     );
@@ -95,15 +102,16 @@
     try {
       const answer = await fetchResults(asked);
       if (!answer) return;
-      index = selectIndex(answer.results, asked === listed ? (current?.id ?? null) : null);
+      const ordered = answer.results[0]?.match === null ? treeOrder(answer.results) : answer.results;
+      index = selectIndex(ordered, asked === listed ? (current?.id ?? null) : null);
       listed = asked;
-      hits = answer.results;
+      hits = ordered;
       ignored = answer.ignored;
       similarWords = answer.similar;
       loaded = true;
       failure = '';
     } catch {
-      failure = 'The server does not answer.';
+      failure = t.noAnswer;
       hits = [];
     }
   }
@@ -129,7 +137,7 @@
       const progressed = scan.done !== before.done || scan.finished !== before.finished;
       if (progressed) await load();
     } catch {
-      failure = 'The server does not answer.';
+      failure = t.noAnswer;
     }
     if (scan.running) polling = setTimeout(() => void poll(), 500);
   }
@@ -174,6 +182,7 @@
   }
 
   onMount(() => {
+    document.documentElement.lang = language;
     preview = new Preview(pages, (state) => Object.assign(view, state));
     search.focus();
     void load();
@@ -207,14 +216,14 @@
       <span class="info">
         <span class="title">{title(hit.name)}</span>
         <span class="date">{date(hit.modified)}</span>
-        {#if hit.state !== 'ok'}<span class="state">{hit.state}</span>{/if}
+        {#if hit.state !== 'ok'}<span class="state">{t.states[hit.state]}</span>{/if}
       </span>
       {#if hit.match !== null}<span class="match">{hit.match}%</span>{/if}
     </button>
   </li>
 {/snippet}
 
-<nav class={['results', { away: full }]} aria-label="Found documents">
+<nav class={['results', { away: full }]} aria-label={t.results}>
   <div class="top">
     <div class="name">
       <svg viewBox="0 0 22 22" aria-hidden="true">
@@ -227,8 +236,8 @@
     <button
       class={['round', 'rescan', { running: scan.running }]}
       type="button"
-      title="Rescan"
-      aria-label="Rescan"
+      title={t.rescan}
+      aria-label={t.rescan}
       disabled={scan.running}
       onclick={() => void poll('POST')}
     >
@@ -236,23 +245,37 @@
       <Icon path={icons.rescan} />
     </button>
   </div>
-  {#if scan.error}<p class="note" role="alert">{scan.error}</p>{/if}
+  {#if scan.error}<p class="note" role="alert">{t.scanErrors[scan.error]}</p>{/if}
   {#if ignored.length}
-    <p class="note" role="status">Words under 3 letters are ignored: {ignored.join(', ')}</p>
+    <p class="note" role="status">{t.ignored} {ignored.join(', ')}</p>
   {/if}
   <div class="list" tabindex="-1" bind:this={list}>
-    <ol>
-      {#each parts[0] as hit, position (hit.id)}{@render row(hit, position)}{/each}
-    </ol>
+    {#each years as year (year.key)}
+      <details class="year" bind:open={open[year.key]}>
+        <summary><Icon path={icons.next} />{year.key}</summary>
+        {#each year.months as month (month.key)}
+          <details class="month" bind:open={open[month.key]}>
+            <summary><Icon path={icons.next} />{monthName(month.hits[0].hit.modified)}</summary>
+            <ol>
+              {#each month.hits as { hit, position } (hit.id)}{@render row(hit, position)}{/each}
+            </ol>
+          </details>
+        {/each}
+      </details>
+    {:else}
+      <ol>
+        {#each parts[0] as hit, position (hit.id)}{@render row(hit, position)}{/each}
+      </ol>
+    {/each}
     {#if parts[1].length}
-      <p class="similar">Similar words<b>{similarWords.join(', ')}</b></p>
+      <p class="similar">{t.similar}<b>{similarWords.join(', ')}</b></p>
       <ol>
         {#each parts[1] as hit, position (hit.id)}{@render row(hit, parts[0].length + position)}{/each}
       </ol>
     {/if}
   </div>
   <div class="keys">
-    <span><kbd>←→</kbd>document</span><span><kbd>↑↓</kbd>scroll</span><span><kbd>/</kbd>search</span>
+    <span><kbd>←→</kbd>{t.keyDocument}</span><span><kbd>↑↓</kbd>{t.keyScroll}</span><span><kbd>/</kbd>{t.keySearch}</span>
   </div>
 </nav>
 
@@ -263,7 +286,7 @@
         <Icon path={icons.search} />
         <input
           type="text"
-          aria-label="Search documents"
+          aria-label={t.search}
           spellcheck="false"
           autocomplete="off"
           maxlength="200"
@@ -271,18 +294,18 @@
           bind:value={query}
           oninput={typed}
         />
-        <span class="found" role="status">{loaded ? `${hits.length} found` : ''}</span>
+        <span class="found" role="status">{loaded ? t.found(hits.length) : ''}</span>
         {#if query}
-          <button class="round" type="button" aria-label="Clear search" onclick={clearSearch}>
+          <button class="round" type="button" aria-label={t.clear} onclick={clearSearch}>
             <Icon path={icons.clear} />
           </button>
         {/if}
       </div>
       <div class="tools">
-        <fieldset class="theme" aria-label="Appearance">
-          {#each themes as [value, label, path] (value)}
-            <label title={label}>
-              <input type="radio" name="theme" aria-label={label} {value} bind:group={theme} />
+        <fieldset class="theme" aria-label={t.appearance}>
+          {#each themes as [value, path] (value)}
+            <label title={t.themes[value]}>
+              <input type="radio" name="theme" aria-label={t.themes[value]} {value} bind:group={theme} />
               <Icon {path} />
             </label>
           {/each}
@@ -296,20 +319,20 @@
         <span class="date">{date(current.modified)}</span>
         <div class="side">
           <span class="step">
-            <button class="round" type="button" aria-label="Previous document" onclick={() => move(-1)}>
+            <button class="round" type="button" aria-label={t.previous} onclick={() => move(-1)}>
               <Icon path={icons.previous} />
             </button>
-            {index + 1} of {hits.length}
-            <button class="round" type="button" aria-label="Next document" onclick={() => move(1)}>
+            {t.position(index + 1, hits.length)}
+            <button class="round" type="button" aria-label={t.next} onclick={() => move(1)}>
               <Icon path={icons.next} />
             </button>
           </span>
-          {#if view.pages}<span>Page {view.page} / {view.pages}</span>{/if}
+          {#if view.pages}<span>{t.page(view.page, view.pages)}</span>{/if}
           <a class="button" href="{fileUrl(current)}&download=1" download>
-            <Icon path={icons.download} />Download
+            <Icon path={icons.download} />{t.download}
           </a>
           {#if full}
-            <button class="button" type="button" onclick={() => (full = false)}>Esc back</button>
+            <button class="button" type="button" onclick={() => (full = false)}>{t.back}</button>
           {/if}
         </div>
       </div>
@@ -323,16 +346,16 @@
   {#if failure}
     <p class="empty" role="alert">{failure}</p>
   {:else if loaded && !current}
-    <p class="empty">{query.trim() ? 'No document matches.' : 'No PDF found in the folder.'}</p>
+    <p class="empty">{query.trim() ? t.noMatch : t.noPdf}</p>
   {:else if current && view.failed}
-    <p class="empty">This PDF cannot be opened: it is broken or locked.</p>
+    <p class="empty">{t.broken}</p>
   {/if}
 
   {#if full && current}
-    <button class="side-button left" type="button" aria-label="Previous document" onclick={() => move(-1)}>
+    <button class="side-button left" type="button" aria-label={t.previous} onclick={() => move(-1)}>
       <Icon path={icons.previous} />
     </button>
-    <button class="side-button right" type="button" aria-label="Next document" onclick={() => move(1)}>
+    <button class="side-button right" type="button" aria-label={t.next} onclick={() => move(1)}>
       <Icon path={icons.next} />
     </button>
   {/if}

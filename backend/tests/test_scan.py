@@ -75,7 +75,7 @@ def test_missing_folder_keeps_the_index(tmp_path, folder, read):
     with TestClient(create_app(folder, tmp_path / "data")) as client:
         client.app.state.scanner.wait()
         shutil.rmtree(folder)
-        assert rescan(client)["error"]
+        assert rescan(client)["error"] == "no folder"
         assert len(listed(client)) == 2
 
 

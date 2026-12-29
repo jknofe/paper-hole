@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  byDate,
+  dateKeys,
   type Hit,
   keyAction,
   latestOnly,
@@ -10,6 +12,7 @@ import {
   step,
   storedTheme,
   title,
+  treeOrder,
 } from './logic';
 
 const hit = (id: number, similar = false) => ({ id, similar }) as Hit;
@@ -51,6 +54,35 @@ describe('result list', () => {
     expect([step(0, -1, 4), step(3, 1, 4), step(1, 1, 4)]).toEqual([0, 3, 2]);
     expect(neighbours(hits, 0).map((h) => h.id)).toEqual([2]);
     expect(neighbours(hits, 2).map((h) => h.id)).toEqual([4, 2]);
+  });
+});
+
+describe('date tree', () => {
+  const dated = (id: number, year: number, month: number, day = 1) =>
+    ({ id, modified: new Date(year, month - 1, day).getTime() }) as Hit;
+
+  it('lists the newest year first and its months from January to December', () => {
+    const hits = treeOrder([
+      dated(5, 2026, 12),
+      dated(4, 2026, 3, 9),
+      dated(3, 2026, 3, 2),
+      dated(2, 2025, 3),
+    ]);
+    const tree = byDate(hits).map((year) => [
+      year.key,
+      year.months.map((month) => [month.key, month.hits.map((h) => [h.hit.id, h.position])]),
+    ]);
+    expect(tree).toEqual([
+      ['2026', [['2026-3', [[3, 0], [4, 1]]], ['2026-12', [[5, 2]]]]],
+      ['2025', [['2025-3', [[2, 3]]]]],
+    ]);
+    expect(byDate([])).toEqual([]);
+  });
+
+  it('names the groups to open for a document', () => {
+    const hit = dated(1, 2026, 3);
+    const [year] = byDate([hit]);
+    expect(dateKeys(hit)).toEqual([year.key, year.months[0].key]);
   });
 });
 

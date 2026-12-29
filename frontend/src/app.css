@@ -139,6 +139,14 @@ button.hit { width: 100%; text-align: left; font: inherit; color: inherit; curso
 .info > .state { display: inline-block; margin-top: 3px; padding: 0 6px; border-radius: 7px; background: var(--selected); color: var(--muted); font-size: 11px; }
 .match { grid-column: 3; }
 .note { margin: 0 18px 6px; color: var(--muted); font-size: 12px; }
+summary { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 9px; font-weight: 600; list-style: none; cursor: default; }
+summary::-webkit-details-marker { display: none; }
+summary:hover { background: var(--hover); }
+summary .icon { width: 11px; height: 11px; flex: none; color: var(--muted); }
+details[open] > summary .icon { rotate: 90deg; }
+.month { margin-left: 12px; }
+.month > summary { font-weight: 500; }
+.month > ol { margin-left: 8px; }
 .similar b { max-height: 4.2em; overflow-y: auto; overflow-wrap: anywhere; }
 .keys { margin-top: auto; }
 .rescan.running { width: auto; display: flex; gap: 6px; padding: 0 8px; border-radius: 14px; font-variant-numeric: tabular-nums; }
