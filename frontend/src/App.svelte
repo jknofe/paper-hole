@@ -257,11 +257,7 @@
   <nav class="results" aria-label={t.results}>
     <div class="top">
       <div class="name">
-        <svg viewBox="0 0 22 22" aria-hidden="true">
-          <rect width="22" height="22" rx="5.5" fill="var(--text)" />
-          <path d="M6.5 4.5h6l3 3v10h-9z" fill="var(--desk)" />
-          <circle cx="11" cy="12" r="2.4" fill="var(--text)" />
-        </svg>
+        <img src="/icon.svg" alt="" />
         Paper Hole
       </div>
       <button
