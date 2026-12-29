@@ -1,4 +1,4 @@
-# Paper Hole
+# PaperHole
 
 Search and preview the PDFs in a folder on your Mac. Proof of concept: one
 Docker container reads the folder read-only, indexes the text the PDFs already

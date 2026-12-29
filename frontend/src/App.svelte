@@ -258,7 +258,7 @@
     <div class="top">
       <div class="name">
         <img src="/icon.svg" alt="" />
-        Paper Hole
+        PaperHole
       </div>
       <button
         class={['round', 'rescan', { running: scan.running }]}

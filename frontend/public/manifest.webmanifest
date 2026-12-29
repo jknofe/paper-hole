@@ -1,6 +1,6 @@
 {
-  "name": "Paper Hole",
-  "short_name": "Paper Hole",
+  "name": "PaperHole",
+  "short_name": "PaperHole",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
