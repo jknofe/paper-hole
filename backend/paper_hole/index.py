@@ -1,5 +1,6 @@
 """The SQLite index and the folder scan that fills it."""
 
+import hashlib
 import logging
 import os
 import sqlite3
@@ -24,7 +25,8 @@ CREATE TABLE IF NOT EXISTS documents (
     path TEXT NOT NULL UNIQUE,
     size INTEGER NOT NULL,
     mtime_ns INTEGER NOT NULL,
-    state TEXT NOT NULL
+    state TEXT NOT NULL,
+    hash TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5(
     text, doc_id UNINDEXED, page UNINDEXED, tokenize = 'trigram remove_diacritics 1'
@@ -56,6 +58,9 @@ def create(database: Path) -> None:
     database.parent.mkdir(parents=True, exist_ok=True)
     with connect(database) as db:
         db.executescript(SCHEMA)
+        # An index from before the hashes; the next scan fills them in.
+        if "hash" not in {row["name"] for row in db.execute("PRAGMA table_info(documents)")}:
+            db.execute("ALTER TABLE documents ADD COLUMN hash TEXT")
 
 
 def _clear_text(db: sqlite3.Connection, doc_id: int) -> None:
@@ -70,8 +75,12 @@ def store(
     size: int,
     mtime_ns: int,
     pages: list[str] | None,
+    content: str | None = None,
 ) -> int:
-    """Add or replace one document. pages is None if it could not be read."""
+    """Add or replace one document. pages is None if it could not be read.
+
+    content is the hash of the file: documents with the same one are copies.
+    """
     texts = [clean(page) for page in pages or []]
     if pages is None:
         state = "error"
@@ -80,10 +89,10 @@ def store(
     else:
         state = "no text"
     doc_id = db.execute(
-        "INSERT INTO documents (path, size, mtime_ns, state) VALUES (?, ?, ?, ?) "
+        "INSERT INTO documents (path, size, mtime_ns, state, hash) VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT (path) DO UPDATE SET size = excluded.size, "
-        "mtime_ns = excluded.mtime_ns, state = excluded.state RETURNING id",
-        (path, size, mtime_ns, state),
+        "mtime_ns = excluded.mtime_ns, state = excluded.state, hash = excluded.hash RETURNING id",
+        (path, size, mtime_ns, state, content),
     ).fetchone()[0]
     _clear_text(db, doc_id)
     for number, text in enumerate(texts[: PAGES_PER_DOC - 1], start=1):
@@ -104,6 +113,15 @@ def store(
 def remove(db: sqlite3.Connection, doc_id: int) -> None:
     _clear_text(db, doc_id)
     db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+
+
+def file_hash(pdf: Path) -> str | None:
+    """The same for files with the same bytes; None for an unreadable file."""
+    try:
+        with pdf.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+    except OSError:
+        return None
 
 
 def extract_pages(pdf: Path) -> list[str] | None:
@@ -226,6 +244,7 @@ class Scanner:
             path
             for path, stat in found.items()
             if path not in known
+            or known[path]["hash"] is None
             or (known[path]["size"], known[path]["mtime_ns"]) != (stat.st_size, stat.st_mtime_ns)
         )
         self._update(total=len(todo))
@@ -243,6 +262,7 @@ class Scanner:
     def _index(self, path: str, stat: os.stat_result) -> None:
         pdf = self.root / path
         pages = extract_pages(pdf)
+        content = file_hash(pdf)
         with connect(self.database) as db:
-            doc_id = store(db, path, stat.st_size, stat.st_mtime_ns, pages)
+            doc_id = store(db, path, stat.st_size, stat.st_mtime_ns, pages, content)
             render_thumbnail(pdf, self.thumbnail(doc_id))

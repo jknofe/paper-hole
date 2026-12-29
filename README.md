@@ -36,15 +36,19 @@ PDF_DIR=/Users/me/Documents/scans
 IMPORT_DIR=/Users/me/Documents/paper-hole
 ```
 
-The app shows both folders as one list. Neither may be inside the other, or
-documents are listed twice.
+The app shows both folders as one list. Neither may be inside the other, or an
+import can take its own file for a copy.
+
+Files with exactly the same content are listed once, with the oldest date. The
+copies stay in the folders.
 
 ## Import
 
 The Import button is below the list while the search bar is empty. A PDF is
 saved as `<IMPORT_DIR>/<year>/<month>/<name>.pdf`, by its own modification date,
-which it keeps. If the name is taken, the new file gets a number. Nothing is
-overwritten or deleted.
+which it keeps. If the name is taken, the new file gets a number. A PDF
+whose exact content is already in one of the folders is not saved again. Nothing
+is overwritten or deleted.
 
 ## Rescan
 

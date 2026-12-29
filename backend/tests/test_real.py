@@ -62,14 +62,15 @@ def sample(words, minimum):
     return random.Random(len(pool)).sample(pool, min(5, len(pool)))
 
 
-def test_every_pdf_is_listed_with_a_state(scanned):
-    client = scanned[0]
+def test_every_pdf_is_listed_once_with_a_state(scanned):
+    client, before, _ = scanned
     command = ["find", str(ROOT), "-type", "f", "-iname", "*.pdf", "-print0"]
-    expected = subprocess.run(command, capture_output=True, check=True).stdout.count(b"\0")
+    found = subprocess.run(command, capture_output=True, check=True).stdout.split(b"\0")[:-1]
+    expected = len({before[Path(os.fsdecode(path)).relative_to(ROOT)] for path in found})
     listed = results(client)
     states = [hit["state"] for hit in listed]
     counts = {state: states.count(state) for state in states}
-    print(f"find: {expected}, listed: {len(listed)}, states: {counts}")
+    print(f"find: {len(found)}, unique: {expected}, listed: {len(listed)}, states: {counts}")
     assert len(listed) == expected
     assert set(states) <= {"ok", "no text", "error"}
 

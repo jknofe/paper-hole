@@ -97,9 +97,17 @@ def _result(
     }
 
 
+def _documents(db: sqlite3.Connection) -> dict[int, sqlite3.Row]:
+    """Every document once: of files with the same bytes, the oldest, shortest path."""
+    unique: dict[str, sqlite3.Row] = {}
+    for row in db.execute("SELECT * FROM documents ORDER BY mtime_ns, length(path), path"):
+        unique.setdefault(row["hash"] or row["path"], row)
+    return {row["id"]: row for row in unique.values()}
+
+
 def search(db: sqlite3.Connection, query: str) -> dict:
     words, ignored = query_words(query)
-    documents = {row["id"]: row for row in db.execute("SELECT * FROM documents")}
+    documents = _documents(db)
     if not words:
         newest = sorted(documents.values(), key=lambda row: (-row["mtime_ns"], row["path"]))
         results = [_result(row, None, False, 1, []) for row in newest]

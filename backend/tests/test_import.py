@@ -56,6 +56,26 @@ def test_a_taken_name_gets_a_number_and_nothing_is_overwritten(client, tmp_path)
     assert (tmp_path / "library/import/2023/11/a.pdf").read_bytes() == PDF
 
 
+def test_a_pdf_that_is_already_there_is_not_saved_again(client, tmp_path):
+    assert upload(client, "a.pdf").status_code == 201
+    # Before a scan, and under another name and month.
+    assert upload(client, "a.pdf").status_code == 200
+    assert upload(client, "b.pdf", month=10).status_code == 200
+    assert files(tmp_path) == ["2023/11/a.pdf"]
+
+    # Files that did not come from an import count too, once they are scanned.
+    (tmp_path / "library" / "own.pdf").write_bytes(PDF + b"own")
+    client.post("/api/scan")
+    client.app.state.scanner.wait()
+    assert upload(client, "c.pdf", PDF + b"own").status_code == 200
+    assert files(tmp_path) == ["2023/11/a.pdf"]
+
+    # A file that is gone from the folder can be imported again.
+    (tmp_path / "library" / "own.pdf").unlink()
+    assert upload(client, "c.pdf", PDF + b"own").status_code == 201
+    assert files(tmp_path) == ["2023/11/a.pdf", "2023/11/c.pdf"]
+
+
 def test_only_pdfs_with_a_valid_date_are_saved(client, tmp_path):
     assert upload(client, content=b"hello").status_code == 415
     assert upload(client, content=b"").status_code == 415

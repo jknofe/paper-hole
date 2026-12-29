@@ -1,3 +1,4 @@
+import os
 import shutil
 
 import pytest
@@ -69,6 +70,36 @@ def test_rescan_handles_added_changed_and_removed_files(tmp_path, folder, read):
     with TestClient(create_app(folder, tmp_path / "data")) as client:
         client.app.state.scanner.wait()
         assert set(listed(client)) == {"a.pdf", "c.pdf"} and read == []
+
+
+def test_copies_are_listed_once(tmp_path, folder, read):
+    (folder / "a (2).pdf").write_bytes(b"alpha")
+    os.utime(folder / "a.pdf", (1000, 1000))
+    os.utime(folder / "a (2).pdf", (1000, 1000))
+    (folder / "sub" / "a.pdf").write_bytes(b"alpha")
+    with TestClient(create_app(folder, tmp_path / "data")) as client:
+        client.app.state.scanner.wait()
+        for query in ("", "alpha", "alpga"):
+            results = client.get("/api/documents", params={"q": query}).json()["results"]
+            copies = [(hit["name"], hit["modified"]) for hit in results if hit["name"] != "B.PDF"]
+            assert copies == [("a.pdf", 1_000_000)]
+
+        # Another copy takes over when the listed one goes.
+        (folder / "a.pdf").unlink()
+        rescan(client)
+        assert set(listed(client, "alpha")) == {"a (2).pdf"}
+
+
+def test_an_index_without_hashes_is_completed(tmp_path, folder, read):
+    (folder / "copy.pdf").write_bytes(b"alpha")
+    with TestClient(create_app(folder, tmp_path / "data")) as client:
+        client.app.state.scanner.wait()
+        ids = {hit["id"] for hit in listed(client).values()}
+    with index.connect(tmp_path / "data" / "index.sqlite") as db:
+        db.execute("ALTER TABLE documents DROP COLUMN hash")
+    with TestClient(create_app(folder, tmp_path / "data")) as client:
+        client.app.state.scanner.wait()
+        assert {hit["id"] for hit in listed(client).values()} == ids and len(ids) == 2
 
 
 def test_missing_folder_keeps_the_index(tmp_path, folder, read):

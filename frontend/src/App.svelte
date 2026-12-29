@@ -54,7 +54,7 @@
   let view = $state<ViewState>({ page: 0, pages: 0, failed: false });
   let theme = $state(storedTheme(localStorage.getItem('theme')));
 
-  let importing = $state({ running: false, done: 0, total: 0, failed: [] as string[] });
+  let importing = $state({ running: false, done: 0, total: 0, copies: 0, failed: [] as string[] });
 
   let search: HTMLInputElement;
   let picker: HTMLInputElement;
@@ -151,7 +151,7 @@
 
   async function importFiles(files: File[]): Promise<void> {
     if (!files.length) return;
-    importing = { running: true, done: 0, total: files.length, failed: [] };
+    importing = { running: true, done: 0, total: files.length, copies: 0, failed: [] };
     for (const file of files) {
       const response = await fetch(importUrl(file.lastModified), {
         method: 'POST',
@@ -159,6 +159,8 @@
         body: file,
       }).catch(() => null);
       if (!response?.ok) importing.failed.push(file.name);
+      // 201 is a new file, 200 one that was already there.
+      else if (response.status === 200) importing.copies += 1;
       importing.done += 1;
     }
     importing.running = false;
@@ -309,7 +311,9 @@
     <div class="import">
       {#if importing.total && !importing.running}
         <p role="status">
-          {t.imported(importing.total - importing.failed.length)}
+          {t.imported(importing.total - importing.copies - importing.failed.length)}{importing.copies
+            ? `, ${t.alreadyThere(importing.copies)}`
+            : ''}
           {#if importing.failed.length}<b>{t.notImported} {importing.failed.join(', ')}</b>{/if}
         </p>
       {/if}
