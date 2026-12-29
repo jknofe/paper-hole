@@ -132,7 +132,10 @@
 body { overflow: clip; }
 button.hit { width: 100%; text-align: left; font: inherit; color: inherit; cursor: default; }
 .left { grid-area: 1 / 1; display: flex; flex-direction: column; min-height: 0; }
-.left .results { flex: 1; background: color-mix(in srgb, var(--panel) 15%, transparent); }
+.left .results {
+  flex: 1; background: color-mix(in srgb, var(--panel) 15%, transparent);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
 .import { margin: 0 0 10px 10px; }
 .import .button { width: 100%; height: 36px; justify-content: center; border-radius: 18px; }
 .import p { margin: 0 18px 8px; color: var(--muted); font-size: 12px; }
