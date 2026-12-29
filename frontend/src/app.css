@@ -176,7 +176,7 @@ body:has(.eaten) { background: #08061a url(/space.svg) calc(50% + 150px) 50% / m
 .viewer:has(.eaten), body:has(.eaten) .import p { color-scheme: dark; }
 .viewer:has(.eaten) { color: var(--text); }
 .viewer:has(.eaten) .glass::before { display: none; }
-.eaten { inset: auto 20px 5vh; color: var(--text); font-size: 24px; font-weight: 600; letter-spacing: -.02em; text-shadow: 0 1px 12px #08061a; }
+.eaten { inset: auto 20px 5vh; color: var(--text); font-size: 24px; font-weight: 600; letter-spacing: -.02em; text-wrap: balance; text-shadow: 0 1px 12px #08061a; }
 .away { display: none !important; }
 body:has(.viewer.full) { grid-template-columns: minmax(0, 1fr); }
 .viewer.full { grid-area: 1 / 1; }
