@@ -12,7 +12,7 @@ import {
   title,
 } from './logic';
 
-const hit = (id: number, match: number | null = 100) => ({ id, match }) as Hit;
+const hit = (id: number, similar = false) => ({ id, similar }) as Hit;
 
 describe('match colors', () => {
   it('uses green, blue, amber and orange', () => {
@@ -30,15 +30,15 @@ describe('match colors', () => {
 });
 
 describe('result list', () => {
-  const hits = [hit(1), hit(2, 95), hit(3, 90), hit(4, 85)];
+  const hits = [hit(1), hit(2), hit(3, true), hit(4, true)];
 
-  it('puts results under 95 below the similar divider', () => {
+  it('puts similar results below the divider', () => {
     expect(splitSimilar(hits).map((part) => part.map((h) => h.id))).toEqual([
       [1, 2],
       [3, 4],
     ]);
-    expect(splitSimilar([hit(1, null)])[1]).toEqual([]);
-    expect(splitSimilar([hit(1, 85)])[0]).toEqual([]);
+    expect(splitSimilar([hit(1)])[1]).toEqual([]);
+    expect(splitSimilar([hit(1, true)])[0]).toEqual([]);
   });
 
   it('opens the best result, but keeps the open one on a refresh', () => {

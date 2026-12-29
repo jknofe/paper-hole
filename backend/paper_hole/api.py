@@ -73,6 +73,11 @@ def create_app(root: Path, data: Path, static: Path | None = None) -> FastAPI:
         return scanner.status()
 
     if static:
+        # Otherwise browsers keep the old page, and its old scripts, after an update.
+        @app.get("/")
+        def page() -> FileResponse:
+            return FileResponse(static / "index.html", headers={"Cache-Control": "no-cache"})
+
         app.mount("/", StaticFiles(directory=static, html=True))
     return app
 

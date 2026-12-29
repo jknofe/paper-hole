@@ -25,9 +25,19 @@ def test_percentage_rules(db):
     assert found(db, "STROMRECHNUNG muller") == [("a.pdf", 100)]
     assert found(db, "rechnung") == [("a.pdf", 95)]
     assert found(db, "stormrechnong") == [("a.pdf", 85)]
-    # The weakest word counts, ignored words do not.
-    assert found(db, "muller rechnung xy") == [("a.pdf", 95)]
+    # The weakest word counts.
+    assert found(db, "muller rechnung") == [("a.pdf", 95)]
     assert found(db, "muller stormrechnong") == [("a.pdf", 85)]
+
+
+def test_ignored_words_lower_the_percentage_by_their_characters(db):
+    add(db, "a.pdf", "some text")
+    assert found(db, "no text") == [("a.pdf", 71)]  # 5 of 7 characters
+    assert found(db, "  no   text ") == [("a.pdf", 71)]
+    assert found(db, "a " + "text " * 39) == [("a.pdf", 99)]  # never rounded up to 100
+    # Still an exact match, not a similar one.
+    assert [hit["similar"] for hit in search(db, "no text")["results"]] == [False]
+    assert [hit["similar"] for hit in search(db, "no texxt")["results"]] == [True]
 
 
 def test_stormrechnong_finds_stromrechnung(db):

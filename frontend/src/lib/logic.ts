@@ -7,6 +7,7 @@ export interface Hit {
   version: string;
   state: 'ok' | 'no text' | 'error';
   match: number | null;
+  similar: boolean;
   page: number;
   highlight: string[];
 }
@@ -29,7 +30,7 @@ export function matchClass(match: number | null): string {
 
 /** Exact matches come first from the server; the similar ones follow them. */
 export function splitSimilar(hits: Hit[]): [Hit[], Hit[]] {
-  const first = hits.findIndex((hit) => hit.match !== null && hit.match < 95);
+  const first = hits.findIndex((hit) => hit.similar);
   return first < 0 ? [hits, []] : [hits.slice(0, first), hits.slice(first)];
 }
 

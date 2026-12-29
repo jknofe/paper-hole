@@ -104,3 +104,13 @@ def test_unreadable_pdf_is_an_error_and_has_no_thumbnail(tmp_path):
     assert index.extract_pages(tmp_path / "junk.pdf") is None
     index.render_thumbnail(tmp_path / "junk.pdf", tmp_path / "1.jpg")
     assert not (tmp_path / "1.jpg").exists()
+
+
+def test_browsers_ask_for_a_new_page_after_an_update(tmp_path, folder, read):
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("page")
+    with TestClient(create_app(folder, tmp_path / "data", static)) as client:
+        page = client.get("/")
+    assert page.text == "page"
+    assert page.headers["cache-control"] == "no-cache"

@@ -84,7 +84,9 @@ def _highlights(terms: set[str]) -> list[str]:
     return sorted(terms | {term.replace("ss", "ß") for term in terms if "ss" in term})
 
 
-def _result(row: sqlite3.Row, match: int | None, page: int, highlight: list[str]) -> dict:
+def _result(
+    row: sqlite3.Row, match: int | None, similar: bool, page: int, highlight: list[str]
+) -> dict:
     return {
         "id": row["id"],
         "name": PurePosixPath(row["path"]).name,
@@ -92,6 +94,7 @@ def _result(row: sqlite3.Row, match: int | None, page: int, highlight: list[str]
         "version": f"{row['mtime_ns']}-{row['size']}",
         "state": row["state"],
         "match": match,
+        "similar": similar,
         "page": page,
         "highlight": highlight,
     }
@@ -102,8 +105,13 @@ def search(db: sqlite3.Connection, query: str) -> dict:
     documents = {row["id"]: row for row in db.execute("SELECT * FROM documents")}
     if not words:
         newest = sorted(documents.values(), key=lambda row: (-row["mtime_ns"], row["path"]))
-        results = [_result(row, None, 1, []) for row in newest]
+        results = [_result(row, None, False, 1, []) for row in newest]
         return {"results": results, "ignored": ignored, "similar": []}
+
+    # Ignored words were not looked for, so their share of the typed characters is
+    # missing from every match. Rounded down: only a complete match shows 100.
+    typed = len(" ".join(query.split()))
+    searched = typed - sum(map(len, ignored))
 
     per_word = []
     for word in words:
@@ -124,7 +132,8 @@ def search(db: sqlite3.Connection, query: str) -> dict:
         terms = set().union(*(hit.terms for hit in hits))
         relevance = sum(hit.relevance for hit in hits)
         order = (-score, -relevance, -row["mtime_ns"], row["path"])
-        ranked.append((order, _result(row, score, best, _highlights(terms))))
+        match = score * searched // typed
+        ranked.append((order, _result(row, match, score < 95, best, _highlights(terms))))
         for hit in hits:
             if hit.score < 95:
                 for term in hit.terms:
