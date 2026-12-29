@@ -1,0 +1,136 @@
+"""Search: every word must occur in a document, exactly or with typos."""
+
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+
+from .fuzzy import candidate_pieces, pattern_masks, percentage, typo_limit, typos_in
+from .text import fts_quote, has_whole_word, query_words
+
+
+@dataclass
+class WordMatch:
+    """How one search word occurs in one document."""
+
+    score: int
+    pages: set[int] = field(default_factory=set)
+    terms: set[str] = field(default_factory=set)
+    relevance: float = 0.0
+
+
+def _exact(db: sqlite3.Connection, word: str) -> dict[int, WordMatch]:
+    matches: dict[int, WordMatch] = {}
+    rows = db.execute(
+        "SELECT doc_id, page, text, bm25(pages) AS rank FROM pages WHERE pages MATCH ?",
+        (fts_quote(word),),
+    )
+    for row in rows:
+        match = matches.setdefault(row["doc_id"], WordMatch(95, terms={word}))
+        match.pages.add(row["page"])
+        match.relevance -= row["rank"]
+        if match.score < 100 and has_whole_word(row["text"], word):
+            match.score = 100
+    return matches
+
+
+def similar_terms(db: sqlite3.Connection, word: str) -> dict[str, int]:
+    """Indexed words that contain the word with 1 to limit typos."""
+    limit = typo_limit(word)
+    if not limit:
+        return {}
+    pieces = sorted(candidate_pieces(word, limit))
+    condition = " OR ".join("instr(word, ?)" for _ in pieces)
+    rows = db.execute(
+        f"SELECT word FROM words WHERE length(word) >= ? AND ({condition})",
+        (len(word) - limit, *pieces),
+    )
+    masks = pattern_masks(word)
+    terms = {}
+    for (term,) in rows:
+        typos = typos_in(masks, len(word), term)
+        if 0 < typos <= limit:
+            terms[term] = typos
+    return terms
+
+
+def _similar(db: sqlite3.Connection, word: str, skip: set[int]) -> dict[int, WordMatch]:
+    """Matches with typos in the documents that lack the word as typed."""
+    terms = similar_terms(db, word)
+    names = list(terms)
+    matches: dict[int, WordMatch] = {}
+    for start in range(0, len(names), 500):
+        chunk = names[start : start + 500]
+        rows = db.execute(
+            "SELECT word, doc_id, page FROM words JOIN postings ON word_id = words.id "
+            f"WHERE word IN ({','.join('?' * len(chunk))})",
+            chunk,
+        )
+        for term, doc_id, page in rows:
+            if doc_id in skip:
+                continue
+            score = percentage(terms[term], len(word))
+            match = matches.get(doc_id)
+            if match is None or score > match.score:
+                match = matches[doc_id] = WordMatch(score)
+            if score == match.score:
+                match.pages.add(page)
+                match.terms.add(term)
+                match.relevance += 1
+    return matches
+
+
+def _highlights(terms: set[str]) -> list[str]:
+    # Folding turns "ß" into "ss"; the viewer needs the written form too.
+    return sorted(terms | {term.replace("ss", "ß") for term in terms if "ss" in term})
+
+
+def _result(row: sqlite3.Row, match: int | None, page: int, highlight: list[str]) -> dict:
+    return {
+        "id": row["id"],
+        "name": PurePosixPath(row["path"]).name,
+        "modified": row["mtime_ns"] // 1_000_000,
+        "version": f"{row['mtime_ns']}-{row['size']}",
+        "state": row["state"],
+        "match": match,
+        "page": page,
+        "highlight": highlight,
+    }
+
+
+def search(db: sqlite3.Connection, query: str) -> dict:
+    words, ignored = query_words(query)
+    documents = {row["id"]: row for row in db.execute("SELECT * FROM documents")}
+    if not words:
+        newest = sorted(documents.values(), key=lambda row: (-row["mtime_ns"], row["path"]))
+        results = [_result(row, None, 1, []) for row in newest]
+        return {"results": results, "ignored": ignored, "similar": []}
+
+    per_word = []
+    for word in words:
+        matches = _exact(db, word)
+        matches.update(_similar(db, word, set(matches)))
+        per_word.append(matches)
+
+    found = set(documents).intersection(*per_word)
+    ranked = []
+    similar: dict[str, int] = {}
+    for doc_id in found:
+        row = documents[doc_id]
+        hits = [matches[doc_id] for matches in per_word]
+        score = min(hit.score for hit in hits)
+        pages = sorted(set().union(*(hit.pages for hit in hits)))
+        # max() keeps the first of equals, which is the earliest page.
+        best = max(pages, key=lambda page: sum(page in hit.pages for hit in hits))
+        terms = set().union(*(hit.terms for hit in hits))
+        relevance = sum(hit.relevance for hit in hits)
+        order = (-score, -relevance, -row["mtime_ns"], row["path"])
+        ranked.append((order, _result(row, score, best, _highlights(terms))))
+        for hit in hits:
+            if hit.score < 95:
+                for term in hit.terms:
+                    similar[term] = max(hit.score, similar.get(term, 0))
+    return {
+        "results": [result for _, result in sorted(ranked, key=lambda item: item[0])],
+        "ignored": ignored,
+        "similar": sorted(similar, key=lambda term: (-similar[term], term)),
+    }

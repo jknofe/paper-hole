@@ -1,0 +1,22 @@
+name: paper-hole
+
+services:
+  app:
+    build:
+      context: .
+      target: runtime
+    image: paper-hole
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - type: bind
+        source: ${PDF_DIR:-${HOME}/paper-hole-pdfs}
+        target: /pdfs
+        read_only: true
+        bind:
+          create_host_path: false
+      - data:/data
+    restart: unless-stopped
+
+volumes:
+  data:

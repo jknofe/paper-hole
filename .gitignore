@@ -1,0 +1,10 @@
+.ai/
+.env
+node_modules/
+frontend/dist/
+frontend/public/pdfjs/
+.playwright-mcp/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pdf

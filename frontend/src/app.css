@@ -1,0 +1,166 @@
+@import 'pdfjs-dist/legacy/web/pdf_viewer.css';
+
+/* Theme: "System" follows the Mac, the other two choices force one scheme. */
+  :root { color-scheme: light dark; }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"]  { color-scheme: dark; }
+
+  :root {
+    --desk:      light-dark(#eceef1, #111113);
+    --panel:     light-dark(#f9fafb, #1c1c1f);
+    --field:     light-dark(#ffffff, #2b2b2f);
+    --hover:     light-dark(#0000000a, #ffffff0d);
+    --selected:  light-dark(#0000000f, #ffffff14);
+    --glass:     light-dark(#eceef1c7, #111113eb);
+    --knob:      light-dark(#ffffff, #55555c);
+    --line:      light-dark(#00000014, #ffffff17);
+    --text:      light-dark(#1d1d1f, #f2f2f4);
+    --muted:     light-dark(#5c5f66, #a3a4ab);
+    --shadow:    light-dark(#1c23331f, #00000080);
+
+    /* The only accent colors: how well a document matches. */
+    --match-100: light-dark(#1a7a42, #57d28a);
+    --match-95:  light-dark(#08708f, #56c2e2);
+    --match-90:  light-dark(#8a5d00, #ecb84f);
+    --match-85:  light-dark(#ae471a, #f4935f);
+
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .m100 { --match: var(--match-100); }
+  .m95  { --match: var(--match-95); }
+  .m90  { --match: var(--match-90); }
+  .m85  { --match: var(--match-85); }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100dvh; overflow: hidden;
+    display: grid; grid-template: minmax(0, 1fr) / 300px minmax(0, 1fr);
+    background: var(--desk); color: var(--text);
+  }
+  h1, h2, p, ol { margin: 0; padding: 0; }
+  ol { list-style: none; }
+  button { font: inherit; color: inherit; border: 0; background: none; }
+  svg { display: block; }
+  .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  :focus-visible { outline: 3px solid color-mix(in srgb, var(--match-95) 55%, transparent); outline-offset: 1px; }
+
+  /* Glass header: the pages scroll underneath it */
+  .glass { position: absolute; inset: 0 0 auto; z-index: 1; padding: 14px 20px 26px; pointer-events: none; }
+  .glass::before {
+    content: ""; position: absolute; inset: 0; z-index: -1;
+    background: var(--glass);
+    -webkit-backdrop-filter: blur(22px) saturate(1.6); backdrop-filter: blur(22px) saturate(1.6);
+    -webkit-mask: linear-gradient(#000 76%, transparent); mask: linear-gradient(#000 76%, transparent);
+  }
+  .glass > * { pointer-events: auto; }
+  .toolbar { display: grid; grid-template-columns: 1fr minmax(260px, 620px) 1fr; align-items: center; gap: 16px; }
+  .search {
+    display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 9px 0 17px; grid-column: 2;
+    background: var(--field); border-radius: 23px;
+    box-shadow: 0 0 0 1px var(--line), 0 10px 30px -12px var(--shadow);
+  }
+  .search .icon { width: 18px; height: 18px; color: var(--muted); flex: none; }
+  .search input {
+    flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit;
+    font: inherit; font-size: 17px; letter-spacing: -.01em;
+  }
+  .search:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--match-95) 45%, transparent), 0 6px 20px -8px var(--shadow); }
+  .found { color: var(--muted); white-space: nowrap; }
+  .round { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
+  .round:hover { background: var(--hover); }
+  .round .icon { width: 14px; height: 14px; }
+  .tools { display: flex; justify-content: flex-end; }
+  .button {
+    display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 13px;
+    border-radius: 15px; background: var(--field); box-shadow: 0 0 0 1px var(--line);
+    font-weight: 500; white-space: nowrap;
+  }
+  .button:hover { background: color-mix(in srgb, var(--field) 92%, var(--text)); }
+  .button .icon { width: 14px; height: 14px; }
+
+  .theme { display: flex; margin: 0; padding: 2px; border: 0; border-radius: 15px; background: var(--selected); }
+  .theme label { position: relative; display: grid; place-items: center; width: 34px; height: 26px; border-radius: 13px; color: var(--muted); }
+  .theme input { position: absolute; inset: 0; margin: 0; opacity: 0; }
+  .theme label:has(:checked) { background: var(--knob); color: var(--text); box-shadow: 0 1px 3px var(--shadow); }
+  .theme label:has(:focus-visible) { outline: 3px solid color-mix(in srgb, var(--match-95) 55%, transparent); }
+
+  /* Results */
+  .results {
+    grid-area: 1 / 1; margin: 10px 0 10px 10px; display: flex; flex-direction: column; min-height: 0;
+    background: var(--panel); border-radius: 20px; overflow: hidden;
+    box-shadow: 0 0 0 1px var(--line), 0 16px 40px -24px var(--shadow);
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 14px 12px 8px 18px; }
+  .name { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+  .name svg { width: 20px; height: 20px; }
+  .top .round { color: var(--muted); }
+  .top .round .icon { width: 15px; height: 15px; }
+  .list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 8px; scrollbar-width: none; }
+  .hit { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 9px 12px 9px 10px; border-radius: 13px; }
+  .hit:hover { background: var(--hover); }
+  .hit[aria-current] { background: var(--selected); }
+  .thumb { width: 48px; height: 68px; border-radius: 4px; background: #fff; box-shadow: 0 0 0 1px #0000001a, 0 3px 8px -3px var(--shadow); }
+  .hit[aria-current] .thumb { outline: 2px solid var(--match); outline-offset: 2px; }
+  .title { font-weight: 550; line-height: 1.3; letter-spacing: -.005em; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .date { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .match { color: var(--match); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .similar { margin: 10px 10px 6px; padding-top: 13px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .similar b { display: block; color: var(--text); font-size: 13px; font-weight: 600; }
+  .keys { display: flex; justify-content: space-between; padding: 10px 18px 13px; color: var(--muted); font-size: 12px; }
+  kbd { font: inherit; font-weight: 600; color: var(--text); margin-right: 3px; }
+
+  /* Large preview */
+  .viewer { grid-area: 1 / 2; position: relative; min-width: 0; min-height: 0; }
+  .bar { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding-left: 4px; }
+  .bar .match { font-size: 13px; }
+  .bar h1 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar .date { margin: 0; white-space: nowrap; }
+  .bar .side { margin-left: auto; display: flex; align-items: center; gap: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .step { display: flex; align-items: center; gap: 2px; }
+  .pages { height: 100%; overflow-y: auto; padding: 122px 24px 40px; scrollbar-width: thin; }
+  .sheet { container-type: inline-size; max-width: 840px; margin: 0 auto 22px; }
+
+  @media (max-width: 1080px) {
+    .toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+    .search { grid-column: 1; }
+    .bar .date { display: none; }
+  }
+
+/* Beyond the mockup: the real controls, PDF.js and the full window. */
+body { overflow: clip; }
+button.hit { width: 100%; text-align: left; font: inherit; color: inherit; cursor: default; }
+.list:focus-visible, .list:focus { outline: none; }
+.thumb { display: block; overflow: hidden; }
+.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.info > span { display: block; }
+.info > .title { display: -webkit-box; }
+.info > .state { display: inline-block; margin-top: 3px; padding: 0 6px; border-radius: 7px; background: var(--selected); color: var(--muted); font-size: 11px; }
+.match { grid-column: 3; }
+.note { margin: 0 18px 6px; color: var(--muted); font-size: 12px; }
+.similar b { max-height: 4.2em; overflow-y: auto; overflow-wrap: anywhere; }
+.keys { margin-top: auto; }
+.rescan.running { width: auto; display: flex; gap: 6px; padding: 0 8px; border-radius: 14px; font-variant-numeric: tabular-nums; }
+.rescan.running .icon { animation: turn 1s linear infinite; }
+@keyframes turn { to { rotate: 360deg; } }
+a.button { color: inherit; text-decoration: none; }
+.viewer { overflow: clip; }
+.pages { position: absolute; inset: 0; height: auto; overflow: auto; }
+.pages .pdfViewer { --page-margin: 0 auto 22px; --page-border: none; }
+.pages .pdfViewer .page { background: #fff; border-radius: 6px; overflow: clip; color-scheme: only light; box-shadow: 0 0 0 1px #0000000d, 0 24px 60px -28px var(--shadow), 0 2px 8px -2px var(--shadow); }
+.pages .textLayer .highlight {
+  --highlight-bg-color: color-mix(in srgb, var(--match) 28%, transparent);
+  --highlight-selected-bg-color: color-mix(in srgb, var(--match) 28%, transparent);
+  /* Keeps the first match clear of the glass header when PDF.js scrolls to it. */
+  scroll-margin-top: 170px;
+}
+.empty { position: absolute; inset: 45% 20px auto; margin: 0; text-align: center; color: var(--muted); font-size: 15px; }
+.away { display: none !important; }
+body:has(.viewer.full) { grid-template-columns: minmax(0, 1fr); }
+.viewer.full { grid-area: 1 / 1; }
+.viewer.full .glass { padding-top: 2px; padding-bottom: 14px; }
+.viewer.full .pages { padding-top: 62px; }
+.side-button { position: absolute; top: 50%; translate: 0 -50%; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--field); box-shadow: 0 0 0 1px var(--line), 0 6px 20px -8px var(--shadow); }
+.side-button.left { left: 16px; }
+.side-button.right { right: 24px; }

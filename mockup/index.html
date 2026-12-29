@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paper Hole mockup</title>
+<style>
+  /* Theme: "System" follows the Mac, the other two radios force one scheme. */
+  :root { color-scheme: light dark; }
+  :root:has(#theme-light:checked) { color-scheme: light; }
+  :root:has(#theme-dark:checked)  { color-scheme: dark; }
+
+  :root {
+    --desk:      light-dark(#eceef1, #111113);
+    --panel:     light-dark(#f9fafb, #1c1c1f);
+    --field:     light-dark(#ffffff, #2b2b2f);
+    --hover:     light-dark(#0000000a, #ffffff0d);
+    --selected:  light-dark(#0000000f, #ffffff14);
+    --glass:     light-dark(#eceef1c7, #111113eb);
+    --knob:      light-dark(#ffffff, #55555c);
+    --line:      light-dark(#00000014, #ffffff17);
+    --text:      light-dark(#1d1d1f, #f2f2f4);
+    --muted:     light-dark(#5c5f66, #a3a4ab);
+    --shadow:    light-dark(#1c23331f, #00000080);
+
+    /* The only accent colors: how well a document matches. */
+    --match-100: light-dark(#1a7a42, #57d28a);
+    --match-95:  light-dark(#08708f, #56c2e2);
+    --match-90:  light-dark(#8a5d00, #ecb84f);
+    --match-85:  light-dark(#ae471a, #f4935f);
+
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .m100 { --match: var(--match-100); }
+  .m95  { --match: var(--match-95); }
+  .m90  { --match: var(--match-90); }
+  .m85  { --match: var(--match-85); }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100dvh; overflow: hidden;
+    display: grid; grid-template: minmax(0, 1fr) / 300px minmax(0, 1fr);
+    background: var(--desk); color: var(--text);
+  }
+  h1, h2, p, ol { margin: 0; padding: 0; }
+  ol { list-style: none; }
+  button { font: inherit; color: inherit; border: 0; background: none; }
+  svg { display: block; }
+  .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  :focus-visible { outline: 3px solid color-mix(in srgb, var(--match-95) 55%, transparent); outline-offset: 1px; }
+
+  /* Glass header: the pages scroll underneath it */
+  .glass { position: absolute; inset: 0 0 auto; z-index: 1; padding: 14px 20px 26px; pointer-events: none; }
+  .glass::before {
+    content: ""; position: absolute; inset: 0; z-index: -1;
+    background: var(--glass);
+    -webkit-backdrop-filter: blur(22px) saturate(1.6); backdrop-filter: blur(22px) saturate(1.6);
+    -webkit-mask: linear-gradient(#000 76%, transparent); mask: linear-gradient(#000 76%, transparent);
+  }
+  .glass > * { pointer-events: auto; }
+  .toolbar { display: grid; grid-template-columns: 1fr minmax(260px, 620px) 1fr; align-items: center; gap: 16px; }
+  .search {
+    display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 9px 0 17px; grid-column: 2;
+    background: var(--field); border-radius: 23px;
+    box-shadow: 0 0 0 1px var(--line), 0 10px 30px -12px var(--shadow);
+  }
+  .search .icon { width: 18px; height: 18px; color: var(--muted); flex: none; }
+  .search input {
+    flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit;
+    font: inherit; font-size: 17px; letter-spacing: -.01em;
+  }
+  .search:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--match-95) 45%, transparent), 0 6px 20px -8px var(--shadow); }
+  .found { color: var(--muted); white-space: nowrap; }
+  .round { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
+  .round:hover { background: var(--hover); }
+  .round .icon { width: 14px; height: 14px; }
+  .tools { display: flex; justify-content: flex-end; }
+  .button {
+    display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 13px;
+    border-radius: 15px; background: var(--field); box-shadow: 0 0 0 1px var(--line);
+    font-weight: 500; white-space: nowrap;
+  }
+  .button:hover { background: color-mix(in srgb, var(--field) 92%, var(--text)); }
+  .button .icon { width: 14px; height: 14px; }
+
+  .theme { display: flex; margin: 0; padding: 2px; border: 0; border-radius: 15px; background: var(--selected); }
+  .theme label { position: relative; display: grid; place-items: center; width: 34px; height: 26px; border-radius: 13px; color: var(--muted); }
+  .theme input { position: absolute; inset: 0; margin: 0; opacity: 0; }
+  .theme label:has(:checked) { background: var(--knob); color: var(--text); box-shadow: 0 1px 3px var(--shadow); }
+  .theme label:has(:focus-visible) { outline: 3px solid color-mix(in srgb, var(--match-95) 55%, transparent); }
+
+  /* Results */
+  .results {
+    grid-area: 1 / 1; margin: 10px 0 10px 10px; display: flex; flex-direction: column; min-height: 0;
+    background: var(--panel); border-radius: 20px; overflow: hidden;
+    box-shadow: 0 0 0 1px var(--line), 0 16px 40px -24px var(--shadow);
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 14px 12px 8px 18px; }
+  .name { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+  .name svg { width: 20px; height: 20px; }
+  .top .round { color: var(--muted); }
+  .top .round .icon { width: 15px; height: 15px; }
+  .list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 8px; scrollbar-width: none; }
+  .hit { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 9px 12px 9px 10px; border-radius: 13px; }
+  .hit:hover { background: var(--hover); }
+  .hit[aria-current] { background: var(--selected); }
+  .thumb { width: 48px; height: 68px; border-radius: 4px; background: #fff; box-shadow: 0 0 0 1px #0000001a, 0 3px 8px -3px var(--shadow); }
+  .hit[aria-current] .thumb { outline: 2px solid var(--match); outline-offset: 2px; }
+  .title { font-weight: 550; line-height: 1.3; letter-spacing: -.005em; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .date { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .match { color: var(--match); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .similar { margin: 10px 10px 6px; padding-top: 13px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .similar b { display: block; color: var(--text); font-size: 13px; font-weight: 600; }
+  .keys { display: flex; justify-content: space-between; padding: 10px 18px 13px; color: var(--muted); font-size: 12px; }
+  kbd { font: inherit; font-weight: 600; color: var(--text); margin-right: 3px; }
+
+  /* Large preview */
+  .viewer { grid-area: 1 / 2; position: relative; min-width: 0; min-height: 0; }
+  .bar { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding-left: 4px; }
+  .bar .match { font-size: 13px; }
+  .bar h1 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar .date { margin: 0; white-space: nowrap; }
+  .bar .side { margin-left: auto; display: flex; align-items: center; gap: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .step { display: flex; align-items: center; gap: 2px; }
+  .pages { height: 100%; overflow-y: auto; padding: 122px 24px 40px; scrollbar-width: thin; }
+  .sheet { container-type: inline-size; max-width: 840px; margin: 0 auto 22px; }
+
+  /* The document itself: paper stays white in both themes. */
+  .paper {
+    font: 1.62cqw/1.5 "Helvetica Neue", Arial, sans-serif; color: #24262b; color-scheme: light;
+    aspect-ratio: 210 / 297; padding: 5.5em 5.5em 4em 6em; background: #fff; border-radius: 6px;
+    box-shadow: 0 0 0 1px #0000000d, 0 24px 60px -28px var(--shadow), 0 2px 8px -2px var(--shadow);
+    display: flex; flex-direction: column;
+  }
+  .paper header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 5em; }
+  .paper .firm { font-size: 1.7em; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; color: #23406e; }
+  .paper .small { font-size: .82em; color: #5d626c; }
+  .paper .meta { display: flex; justify-content: space-between; margin-bottom: 4em; }
+  .paper dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: .1em 1.6em; }
+  .paper dt { color: #5d626c; } .paper dd { margin: 0; text-align: right; }
+  .paper h2 { font-size: 1.5em; letter-spacing: -.01em; margin-bottom: 1em; }
+  .paper p { margin-bottom: 1em; }
+  .paper mark { color: inherit; border-radius: .28em; padding: .06em .14em; margin: 0 -.08em; background: #35b56b3d; }
+  .paper table { width: 100%; border-collapse: collapse; margin: 1em 0 2em; font-variant-numeric: tabular-nums; }
+  .paper th { text-align: left; font-weight: 600; color: #5d626c; border-bottom: .1em solid #24262b; padding: .5em 0; }
+  .paper td { padding: .55em 0; border-bottom: .07em solid #dcdfe4; }
+  .paper :is(th, td):not(:first-child) { text-align: right; }
+  .paper .sum td { font-weight: 700; border-bottom: .1em solid #24262b; }
+  .paper footer { margin-top: auto; padding-top: 1em; border-top: .07em solid #dcdfe4; display: flex; justify-content: space-between; }
+
+  @media (max-width: 1080px) {
+    .toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+    .search { grid-column: 1; }
+    .bar .date { display: none; }
+  }
+  @media (max-width: 760px) {
+    body { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
+    .viewer { grid-area: 1 / 1; }
+    .glass { padding: 10px 12px 22px; }
+    .pages { padding: 108px 12px 20px; }
+    .results { grid-area: 2 / 1; margin: 0; border-radius: 20px 20px 0 0; }
+    .top, .found, .keys, .similar, .bar .button, .step { display: none; }
+    .list { display: flex; gap: 2px; overflow-x: auto; padding: 8px; }
+    .list ol { display: flex; gap: 2px; }
+    .hit { grid-template-columns: 48px; justify-items: center; gap: 7px; padding: 9px; }
+    .hit .info { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Page drawings for the mini previews -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="p-bill" viewBox="0 0 56 79">
+    <path fill="#23406e" d="M6 7h17v4H6z"/>
+    <path fill="#c3c7ce" d="M6 19h13v1.5H6zm0 3h10v1.5H6zm30-3h14v1.5H36zm3 3h11v1.5H39zM6 38h42v1.5H6zm0 3h37v1.5H6zm0 8h18v1.5H6zm35 0h9v1.5h-9zm-35 5h22v1.5H6zm35 0h9v1.5h-9zm-35 5h15v1.5H6z"/>
+    <path fill="#5d626c" d="M6 31h25v2.5H6zm34 28h10v2H40z"/>
+  </symbol>
+  <symbol id="p-table" viewBox="0 0 56 79">
+    <path fill="#5d626c" d="M6 7h28v3H6z"/>
+    <path fill="#e6e9ee" d="M6 16h44v5H6zm0 10h44v5H6zm0 10h44v5H6zm0 10h44v5H6z"/>
+    <path fill="#c3c7ce" d="M8 18h14v1.5H8zm30 0h10v1.5H38zM8 23h18v1.5H8zm32 0h8v1.5h-8zM8 28h11v1.5H8zm30 0h10v1.5H38zM8 33h16v1.5H8zm33 0h7v1.5h-7zM8 38h13v1.5H8zm30 0h10v1.5H38zM8 43h17v1.5H8zm32 0h8v1.5h-8zM8 48h12v1.5H8zm30 0h10v1.5H38zM6 60h30v1.5H6zm0 3h24v1.5H6z"/>
+  </symbol>
+  <symbol id="p-letter" viewBox="0 0 56 79">
+    <path fill="#8c2f39" d="M41 6h9v9h-9z"/>
+    <path fill="#c3c7ce" d="M6 14h15v1.5H6zm0 3h12v1.5H6zm0 17h43v1.5H6zm0 3h40v1.5H6zm0 3h42v1.5H6zm0 3h26v1.5H6zm0 7h41v1.5H6zm0 3h43v1.5H6zm0 3h33v1.5H6zm0 9h12v1.5H6z"/>
+    <path fill="#5d626c" d="M6 27h21v2.5H6z"/>
+  </symbol>
+  <symbol id="p-scan" viewBox="0 0 56 79">
+    <path fill="#f1efe9" d="M0 0h56v79H0z"/>
+    <g transform="rotate(-1.5 28 40)">
+      <path fill="#77736a" d="M7 9h20v3.5H7zm0 19h26v2H7z"/>
+      <path fill="#b9b4a8" d="M7 17h14v1.5H7zm0 3h11v1.5H7zm0 15h40v1.5H7zm0 3h42v1.5H7zm0 3h38v1.5H7zm0 7h41v1.5H7zm0 3h29v1.5H7zm26 11h14v1.5H33z"/>
+    </g>
+  </symbol>
+</svg>
+
+<nav class="results" aria-label="Found documents">
+  <div class="top">
+  <div class="name">
+    <svg viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="5.5" fill="var(--text)"/><path d="M6.5 4.5h6l3 3v10h-9z" fill="var(--desk)"/><circle cx="11" cy="12" r="2.4" fill="var(--text)"/></svg>
+    Paper Hole
+  </div>
+    <button class="round" type="button" title="Rescan" aria-label="Rescan"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.7-4M13.6 1.8v2.9h-2.9"/></svg></button>
+  </div>
+  <div class="list">
+    <ol>
+      <li class="hit m100" aria-current="true"><svg class="thumb" aria-hidden="true"><use href="#p-bill"/></svg><div class="info"><span class="title">Stromrechnung 2024</span><span class="date">17 Jan 2025</span></div><span class="match">100%</span></li>
+      <li class="hit m100"><svg class="thumb" aria-hidden="true"><use href="#p-letter"/></svg><div class="info"><span class="title">Korrektur Stromrechnung</span><span class="date">3 Feb 2025</span></div><span class="match">100%</span></li>
+      <li class="hit m100"><svg class="thumb" aria-hidden="true"><use href="#p-table"/></svg><div class="info"><span class="title">Nebenkosten 2024</span><span class="date">22 May 2025</span></div><span class="match">100%</span></li>
+      <li class="hit m95"><svg class="thumb" aria-hidden="true"><use href="#p-letter"/></svg><div class="info"><span class="title">Hinweise zu Stromrechnungen</span><span class="date">8 Nov 2024</span></div><span class="match">95%</span></li>
+      <li class="hit m95"><svg class="thumb" aria-hidden="true"><use href="#p-table"/></svg><div class="info"><span class="title">Steuerunterlagen Arbeitszimmer</span><span class="date">14 Mar 2025</span></div><span class="match">95%</span></li>
+    </ol>
+    <p class="similar">Similar words<b>stromrechnunq, stromreehnunq</b></p>
+    <ol>
+      <li class="hit m90"><svg class="thumb" aria-hidden="true"><use href="#p-scan"/></svg><div class="info"><span class="title">Scan 2024-06-11</span><span class="date">11 Jun 2024</span></div><span class="match">90%</span></li>
+      <li class="hit m90"><svg class="thumb" aria-hidden="true"><use href="#p-bill"/></svg><div class="info"><span class="title">Abschlag Strom Garage</span><span class="date">2 Apr 2024</span></div><span class="match">90%</span></li>
+      <li class="hit m85"><svg class="thumb" aria-hidden="true"><use href="#p-scan"/></svg><div class="info"><span class="title">Scan 2024-01-29</span><span class="date">29 Jan 2024</span></div><span class="match">85%</span></li>
+    </ol>
+  </div>
+  <div class="keys"><span><kbd>←→</kbd>document</span><span><kbd>↑↓</kbd>scroll</span><span><kbd>/</kbd>search</span></div>
+</nav>
+
+<main class="viewer">
+  <header class="glass">
+<div class="toolbar">
+  <div class="search">
+    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.5 10.5 3.6 3.6"/></svg>
+    <input type="text" value="stromrechnung 2024" aria-label="Search documents" spellcheck="false" autocomplete="off">
+    <span class="found">8 found</span>
+    <button class="round" type="button" aria-label="Clear search"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div class="tools">
+    <fieldset class="theme" aria-label="Appearance">
+      <label title="Light"><input type="radio" name="theme" id="theme-light" aria-label="Light"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></svg></label>
+      <label title="System"><input type="radio" name="theme" id="theme-system" aria-label="System" checked><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="8.4" rx="1.4"/><path d="M5.8 13.8h4.4"/></svg></label>
+      <label title="Dark"><input type="radio" name="theme" id="theme-dark" aria-label="Dark"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.6A5.8 5.8 0 0 1 6.4 2.6a5.8 5.8 0 1 0 7 7z"/></svg></label>
+    </fieldset>
+  </div>
+</div>
+  <div class="bar m100">
+    <h1>Stromrechnung 2024</h1>
+    <span class="match">100%</span>
+    <span class="date">17 Jan 2025</span>
+    <div class="side">
+      <span class="step">
+        <button class="round" type="button" aria-label="Previous document"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button>
+        1 of 8
+        <button class="round" type="button" aria-label="Next document"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
+      </span>
+      <span>Page 1 / 3</span>
+      <button class="button" type="button"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.8 7 8 10.2 11.2 7M2.8 13.5h10.4"/></svg>Download</button>
+    </div>
+  </div>
+  </header>
+
+  <div class="pages">
+    <div class="sheet">
+      <article class="paper" lang="de">
+        <header>
+          <div class="firm">Stadtwerke<br>Musterstadt</div>
+          <div class="small">Am Kraftwerk 1<br>12345 Musterstadt</div>
+        </header>
+        <div class="meta">
+          <div>Erika Mustermann<br>Musterweg 12<br>12345 Musterstadt</div>
+          <dl><dt>Kundennummer</dt><dd>0000 1234</dd><dt>Zähler</dt><dd>1 EMH 0042</dd><dt>Datum</dt><dd>17.01.2025</dd></dl>
+        </div>
+        <h2>Ihre <mark>Stromrechnung</mark> <mark>2024</mark></h2>
+        <p>Guten Tag Erika Mustermann,</p>
+        <p>vom 01.01.<mark>2024</mark> bis 31.12.<mark>2024</mark> haben Sie 2.480 kWh Strom verbraucht. Nach Abzug Ihrer Abschläge bleibt ein Betrag von 70,71 € offen.</p>
+        <table>
+          <thead><tr><th>Position</th><th>Menge</th><th>Preis</th><th>Betrag</th></tr></thead>
+          <tbody>
+            <tr><td>Arbeitspreis</td><td>2.480 kWh</td><td>0,3120 €</td><td>773,76 €</td></tr>
+            <tr><td>Grundpreis</td><td>12 Monate</td><td>11,90 €</td><td>142,80 €</td></tr>
+            <tr><td>Nettobetrag</td><td></td><td></td><td>916,56 €</td></tr>
+            <tr><td>Umsatzsteuer</td><td></td><td>19 %</td><td>174,15 €</td></tr>
+            <tr><td>Rechnungsbetrag</td><td></td><td></td><td>1.090,71 €</td></tr>
+            <tr><td>Gezahlte Abschläge</td><td>12 Monate</td><td>85,00 €</td><td>−1.020,00 €</td></tr>
+            <tr class="sum"><td>Noch zu zahlen</td><td></td><td></td><td>70,71 €</td></tr>
+          </tbody>
+        </table>
+        <p>Wir buchen den Betrag am 03.02.2025 von Ihrem Konto ab. Ihr neuer Abschlag beträgt 91,00 € im Monat.</p>
+        <p>Freundliche Grüße<br>Ihre Stadtwerke Musterstadt</p>
+        <footer class="small"><span>Stadtwerke Musterstadt GmbH</span><span>Seite 1 von 3</span></footer>
+      </article>
+    </div>
+    <div class="sheet">
+      <article class="paper" lang="de">
+        <h2>Zählerstände zur <mark>Stromrechnung</mark></h2>
+        <table>
+          <thead><tr><th>Ablesung</th><th>Datum</th><th>Stand</th></tr></thead>
+          <tbody>
+            <tr><td>Anfang</td><td>01.01.<mark>2024</mark></td><td>48.310 kWh</td></tr>
+            <tr><td>Ende</td><td>31.12.<mark>2024</mark></td><td>50.790 kWh</td></tr>
+            <tr class="sum"><td>Verbrauch</td><td></td><td>2.480 kWh</td></tr>
+          </tbody>
+        </table>
+        <footer class="small"><span>Stadtwerke Musterstadt GmbH</span><span>Seite 2 von 3</span></footer>
+      </article>
+    </div>
+  </div>
+</main>
+
+</body>
+</html>
