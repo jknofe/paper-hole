@@ -180,7 +180,7 @@ body:has(.eaten) { background: #08061a url(/space.svg) calc(50% + 150px) 50% / m
 /* Keeps the list readable where white documents pass behind it. */
 body:has(.eaten) .results { text-shadow: 0 0 2px #08061a, 0 0 4px #08061a, 0 0 8px #08061a; }
 .viewer:has(.eaten) .glass::before { display: none; }
-.eaten { inset: auto 20px 5vh; color: var(--text); font-size: 15px; font-weight: 600; opacity: .25; text-shadow: 0 1px 12px #08061a; }
+.eaten { inset: auto 20px 5vh; color: var(--text); font-size: 15px; font-weight: 600; opacity: .5; text-shadow: 0 1px 12px #08061a; }
 .away { display: none !important; }
 body:has(.viewer.full) { grid-template-columns: minmax(0, 1fr); }
 .viewer.full { grid-area: 1 / 1; }
