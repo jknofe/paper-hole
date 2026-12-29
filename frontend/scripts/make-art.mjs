@@ -13,8 +13,9 @@
  * path, into a thin stream. The amount is the tide, 1 + (TIDE / r)^3, at each
  * point of a document, which gets narrower by the same factor. Seen from outside
  * nothing crosses the edge: the last document ends in a line that fades there.
- * Shape and colours of the hole, the gas and the jet follow the ESO picture
- * "Anatomy of a black hole".
+ * The shape of the hole, the gas and the jet follows the ESO picture "Anatomy
+ * of a black hole". The colours are our own: blue and violet, with a little
+ * warm gold close to the hole. Each page has one of FACES printed on it.
  */
 import { writeFileSync } from 'node:fs';
 
@@ -45,6 +46,105 @@ function random(seed) {
 const drift = (r, pitch) =>
   pitch * r + (r < ISCO ? 2 * Math.SQRT2 * r * r * (1 / (2 * r) - 1 / (2 * ISCO)) ** 1.5 : 0);
 const stretch = (r) => 1 + (TIDE / r) ** 3;
+
+// Print on the pages, in page coordinates from 0 to 1, as polygons. The folded
+// corner takes x > 0.7 and y < 0.22.
+const rect = (x0, x1, y, h) => [[x0, y], [x1, y], [x1, y + h], [x0, y + h]];
+/** Rows of text from x, one for each right end. */
+const rows = (x, ends, y, step, h = 0.03) => ends.map((end, i) => rect(x, end, y + i * step, h));
+/** A round spot, or a slice of it (in turns). A page is higher than it is wide. */
+const disc = (x, y, r, from = 0, to = 1) => [
+  ...(to - from < 1 ? [[x, y]] : []),
+  ...Array.from({ length: 17 }, (_, i) => {
+    const a = 2 * Math.PI * (from + ((to - from) * i) / 16);
+    return [x + r * Math.sin(a), y - r * 0.72 * Math.cos(a)];
+  }),
+];
+/** A line through the points. */
+const stroke = (points, h) => [...points, ...points.map(([x, y]) => [x, y + h]).reverse()];
+const box = (x, y) => [rect(x, x + 0.12, y, 0.08), rect(x + 0.025, x + 0.095, y + 0.017, 0.046)];
+
+const INK = '#7d828e';
+const PALE = '#c9cdd8';
+const BLUE = '#3f74b5';
+const INDIGO = '#4d50ae';
+const VIOLET = '#7b55b8';
+const PLUM = '#97508f';
+const TEAL = '#2f8a8c';
+const GREEN = '#4d8c60';
+const RED = '#b25260';
+
+/** Each face is a list of a colour and its polygons. The first one is for the page that falls in: rows only. */
+const FACES = [
+  // Text
+  [[BLUE, [rect(0.14, 0.56, 0.16, 0.055)]], [INK, rows(0.14, [0.88, 0.8, 0.88, 0.74, 0.88, 0.84, 0.56], 0.34, 0.083, 0.032)]],
+  // Invoice: table and total
+  [[TEAL, [rect(0.12, 0.5, 0.09, 0.07), rect(0.1, 0.9, 0.32, 0.075), rect(0.52, 0.9, 0.8, 0.09)]],
+    [INK, [...rows(0.14, [0.52, 0.46, 0.56, 0.4], 0.45, 0.08), ...rows(0.7, [0.86, 0.86, 0.86, 0.86], 0.45, 0.08)]],
+    [PALE, [...rows(0.12, [0.46, 0.36], 0.19, 0.05, 0.025), rect(0.1, 0.9, 0.765, 0.012)]]],
+  // Bar chart
+  [[INDIGO, [rect(0.12, 0.6, 0.1, 0.055), ...[[0.15, 0.42], [0.45, 0.3], [0.6, 0.55]].map(([x, y]) => rect(x, x + 0.13, y, 0.7 - y))]],
+    [VIOLET, [[0.3, 0.52], [0.75, 0.38]].map(([x, y]) => rect(x, x + 0.13, y, 0.7 - y))],
+    [INK, [rect(0.12, 0.9, 0.7, 0.018), ...rows(0.14, [0.86, 0.62], 0.8, 0.075)]]],
+  // Letter: sender, address, text and signature
+  [[PLUM, [rect(0.12, 0.42, 0.07, 0.04), stroke([[0.14, 0.87], [0.2, 0.81], [0.25, 0.89], [0.3, 0.83], [0.35, 0.87], [0.4, 0.84], [0.52, 0.85]], 0.024)]],
+    [INK, [...rows(0.12, [0.48, 0.4, 0.44], 0.19, 0.055), ...rows(0.12, [0.88, 0.84, 0.88, 0.62], 0.47, 0.072)]],
+    [PALE, [rect(0.55, 0.88, 0.38, 0.025)]]],
+  // Photo with a caption
+  [['#8fb8e8', [rect(0.1, 0.9, 0.25, 0.47)]],
+    ['#f2c879', [disc(0.71, 0.36, 0.09)]],
+    ['#5b5f9e', [[[0.1, 0.72], [0.1, 0.57], [0.33, 0.39], [0.5, 0.57], [0.65, 0.48], [0.9, 0.65], [0.9, 0.72]]]],
+    [INK, [rect(0.12, 0.55, 0.11, 0.05), ...rows(0.12, [0.88, 0.7], 0.79, 0.07)]]],
+  // Two columns
+  [[RED, [rect(0.1, 0.65, 0.08, 0.085), rect(0.1, 0.46, 0.27, 0.03), rect(0.54, 0.9, 0.27, 0.03)]],
+    [INK, [...rows(0.1, [0.46, 0.43, 0.46, 0.4, 0.46, 0.44, 0.3], 0.36, 0.08), ...rows(0.54, [0.9, 0.86, 0.9, 0.9, 0.82, 0.9, 0.78], 0.36, 0.08)]]],
+  // Form with check boxes
+  [[GREEN, [rect(0.12, 0.6, 0.09, 0.06), ...[0.34, 0.66].map((y) => rect(0.15, 0.23, y + 0.012, 0.056))]],
+    [INK, [...[0.23, 0.34, 0.45, 0.66].flatMap((y) => box(0.13, y)), ...[0.88, 0.7, 0.82, 0.74].map((end, i) => rect(0.32, end, [0.255, 0.365, 0.475, 0.685][i], 0.03))]],
+    [PALE, rows(0.12, [0.88, 0.88], 0.82, 0.09, 0.018)]],
+  // Pie chart with a legend
+  [[VIOLET, [disc(0.5, 0.46, 0.33, 0, 0.45), rect(0.18, 0.27, 0.75, 0.05)]],
+    [BLUE, [disc(0.5, 0.46, 0.33, 0.45, 0.75), rect(0.18, 0.27, 0.83, 0.05)]],
+    ['#62b5b0', [disc(0.5, 0.46, 0.33, 0.75, 1), rect(0.18, 0.27, 0.91, 0.05)]],
+    [INK, [rect(0.14, 0.62, 0.09, 0.055), ...rows(0.34, [0.8, 0.68, 0.74], 0.76, 0.08)]]],
+  // Receipt: a narrow strip with a bar code
+  [[PALE, [rect(0.19, 0.22, 0.04, 0.92), rect(0.78, 0.81, 0.24, 0.72), ...rows(0.28, [0.4, 0.4], 0.56, 0.075, 0.012), ...rows(0.44, [0.56, 0.56], 0.56, 0.075, 0.012), ...rows(0.6, [0.72, 0.72], 0.56, 0.075, 0.012)]],
+    [INK, [rect(0.32, 0.68, 0.08, 0.05), ...rows(0.28, [0.5, 0.56, 0.44, 0.52], 0.22, 0.078), ...rows(0.62, [0.72, 0.72, 0.72, 0.72], 0.22, 0.078), rect(0.28, 0.72, 0.64, 0.055)]],
+    ['#2d2f3a', [[0.28, 0.05], [0.36, 0.02], [0.41, 0.07], [0.51, 0.03], [0.57, 0.02], [0.62, 0.06], [0.7, 0.02]].map(([x, w]) => rect(x, x + w, 0.78, 0.14))]],
+  // Certificate with a border and a seal
+  [[INDIGO, [[[0.06, 0.04], [0.67, 0.04], [0.94, 0.24], [0.94, 0.96], [0.06, 0.96], [0.06, 0.04], [0.11, 0.075], [0.11, 0.925], [0.89, 0.925], [0.89, 0.265], [0.65, 0.075], [0.11, 0.075]], rect(0.24, 0.64, 0.19, 0.075)]],
+    [INK, [rect(0.24, 0.76, 0.36, 0.03), rect(0.18, 0.82, 0.45, 0.03), rect(0.3, 0.7, 0.54, 0.03)]],
+    [RED, [[[0.42, 0.74], [0.5, 0.76], [0.45, 0.89], [0.42, 0.85], [0.37, 0.88]], [[0.5, 0.76], [0.58, 0.74], [0.63, 0.88], [0.58, 0.85], [0.55, 0.89]]]],
+    ['#d3a24c', [disc(0.5, 0.71, 0.13)]]],
+  // List with bullets
+  [[PLUM, [rect(0.12, 0.6, 0.1, 0.065), ...[0.3, 0.43, 0.56, 0.69, 0.82].map((y) => disc(0.18, y + 0.022, 0.05))]],
+    [INK, [0.86, 0.66, 0.8, 0.72, 0.58].map((end, i) => rect(0.3, end, 0.3 + i * 0.13, 0.042))]],
+  // Line chart on a grid
+  [[PALE, [...rows(0.14, [0.9, 0.9, 0.9], 0.3, 0.14, 0.01)]],
+    [INK, [rect(0.12, 0.6, 0.09, 0.055), rect(0.12, 0.15, 0.25, 0.47), rect(0.12, 0.9, 0.72, 0.016), ...rows(0.14, [0.84, 0.66], 0.81, 0.07)]],
+    [TEAL, [stroke([[0.17, 0.62], [0.32, 0.5], [0.46, 0.55], [0.6, 0.38], [0.74, 0.44], [0.89, 0.28]], 0.04)]],
+    [VIOLET, [stroke([[0.17, 0.67], [0.32, 0.63], [0.46, 0.66], [0.6, 0.57], [0.74, 0.6], [0.89, 0.52]], 0.028)]]],
+  // Profile: a coloured side bar with a portrait
+  [['#44477f', [rect(0.03, 0.36, 0.03, 0.94)]],
+    ['#d9dcf2', [disc(0.195, 0.19, 0.12), ...rows(0.08, [0.31, 0.26, 0.29, 0.22], 0.42, 0.075, 0.025)]],
+    [VIOLET, [rect(0.44, 0.69, 0.1, 0.065), rect(0.44, 0.7, 0.48, 0.035)]],
+    [INK, [...rows(0.44, [0.9, 0.82, 0.88], 0.27, 0.065), ...rows(0.44, [0.9, 0.8, 0.9, 0.86, 0.7], 0.57, 0.072)]]],
+  // Cover of a report
+  [['#4a3f8f', [[[0.03, 0.02], [0.69, 0.02], [0.72, 0.22], [0.97, 0.24], [0.97, 0.6], [0.03, 0.6]]]],
+    ['#8d6fd0', [[[0.03, 0.6], [0.03, 0.46], [0.97, 0.3], [0.97, 0.6]]]],
+    ['#f4f2fc', [rect(0.12, 0.62, 0.13, 0.07), rect(0.12, 0.48, 0.235, 0.035)]],
+    [INK, [rect(0.12, 0.7, 0.68, 0.055), rect(0.12, 0.52, 0.77, 0.03), rect(0.12, 0.34, 0.89, 0.025)]]],
+  // Calendar with marked days
+  [[RED, [rect(0.1, 0.62, 0.08, 0.09), rect(0.1, 0.9, 0.25, 0.05)]],
+    [PALE, Array.from({ length: 20 }, (_, i) => i).filter((i) => i !== 6 && i !== 13).map((i) => rect(0.1 + (i % 4) * 0.21, 0.27 + (i % 4) * 0.21, 0.36 + Math.floor(i / 4) * 0.115, 0.085))],
+    [VIOLET, [rect(0.52, 0.69, 0.475, 0.085)]],
+    [TEAL, [rect(0.31, 0.48, 0.705, 0.085)]]],
+  // Flow diagram
+  [[INK, [rect(0.12, 0.6, 0.08, 0.05), rect(0.485, 0.515, 0.34, 0.12), rect(0.235, 0.765, 0.52, 0.022), rect(0.235, 0.265, 0.542, 0.1), rect(0.735, 0.765, 0.542, 0.1), ...rows(0.14, [0.86, 0.6], 0.83, 0.07)]],
+    [BLUE, [rect(0.27, 0.73, 0.22, 0.12)]],
+    [TEAL, [rect(0.09, 0.43, 0.64, 0.12)]],
+    [VIOLET, [rect(0.57, 0.91, 0.64, 0.12)]]],
+];
 
 function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, height, count, seed }) {
   const rand = random(seed);
@@ -110,7 +210,8 @@ function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, heigh
     return { at };
   }
 
-  function draw({ at }, last) {
+  /** face 0 is the page closest to the hole. */
+  function draw({ at }, last, face) {
     const along = (x, from, to, steps = last ? 90 : 24) =>
       Array.from({ length: steps + 1 }, (_, i) => at(x, from + ((to - from) * i) / steps));
     const outline = [
@@ -118,12 +219,18 @@ function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, heigh
       ...along(1, 0.22, 0.95), at(0.98, 0.985), at(0.93, 1),
       at(0.07, 1), at(0.02, 0.985), ...along(0, 0.95, 0.05), at(0.02, 0.015),
     ];
-    const bar = (x0, x1, y, h) => path([at(x0, y), at(x1, y), at(x1, y + h), at(x0, y + h)]);
-    const widths = [0.88, 0.8, 0.88, 0.74, 0.88, 0.84, 0.56];
-    const text = widths.map((x, i) => bar(0.14, x, 0.34 + i * 0.083, 0.032)).join('');
+    /** A polygon of the print, with enough points on long edges to bend with the page. */
+    const shape = (points) =>
+      path(points.flatMap(([x, y], i) => {
+        const [x1, y1] = points[(i + 1) % points.length];
+        const steps = Math.max(1, Math.ceil(Math.abs(y1 - y) * (last ? 100 : 20)));
+        return Array.from({ length: steps }, (_, k) => at(x + ((x1 - x) * k) / steps, y + ((y1 - y) * k) / steps));
+      }));
+    const print = FACES[face % FACES.length]
+      .map(([color, polygons]) => `<path fill="${color}" d="${polygons.map(shape).join('')}"/>`)
+      .join('');
     return (
-      `<g${last ? ' mask="url(#fall)"' : ''}><path fill="url(#paper)" d="${path(outline)}"/>` +
-      `<path fill="#7d828e" d="${text}"/><path fill="#3f74b5" d="${bar(0.14, 0.56, 0.16, 0.055)}"/>` +
+      `<g${last ? ' mask="url(#fall)"' : ''}><path fill="url(#paper)" d="${path(outline)}"/>${print}` +
       `<path fill="#aeb3bd" d="${path([at(0.7, 0), at(0.72, 0.2), at(1, 0.22)])}"/></g>`
     );
   }
@@ -172,18 +279,19 @@ function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, heigh
   };
 
   const defs =
-    // From the far side of the disk to the near one: blue, white, yellow, red.
-    line('band', at(0, -1), at(0, 0.95), [[0, '#dfeaff'], [0.4, '#fff6d8'], [0.62, '#ffe680'], [0.8, '#ffc91f'], [1, '#ff9a0a']]) +
-    line('hot', at(0, -1.5), at(0, 1.3), [[0, '#2f7fe0'], [0.3, '#a9ccff'], [0.48, '#fff2cf'], [0.68, '#ffc02e'], [1, '#ff6a12']]) +
-    line('cool', at(0, -2.3), at(0, 2.4), [[0, '#2458b8'], [0.3, '#5c78c8'], [0.46, '#b0707c'], [0.62, '#e0480f'], [1, '#8a0f04']]) +
-    round('glow', 7, [[0, '#a01206', 0.55], [0.45, '#5c0805', 0.4], [1, '#2a0304', 0]]) +
-    // Light from close to the edge arrives dimmer and redder.
-    round('paper', 4, [[0.27, '#ffc58a'], [0.35, '#ffe6c4'], [0.5, '#f6f4f2'], [1, '#fbfafa']]) +
-    line('beam', at(0.12, -0.8), at(0.12, -8), [[0, '#fff', 0.95], [0.2, '#ffe9e4', 0.9], [0.45, '#ff8a70', 0.7], [1, '#d01c0c', 0]]) +
-    line('fire', at(0.12, -0.8), at(0.12, -9), [[0, '#ffb8d8', 0.5], [0.3, '#ff4a2a', 0.8], [1, '#b01008', 0]]) +
+    // From the far side of the disk to the near one: blue, white, violet. The
+    // gold sits where the ring passes just below the hole.
+    line('band', at(0, -1), at(0, 0.95), [[0, '#d4e6ff'], [0.4, '#f1efff'], [0.6, '#e6c8ff'], [0.75, '#ffe2b4'], [0.83, '#ffb97a'], [0.9, '#d468e0'], [1, '#8b3df0']]) +
+    line('hot', at(0, -1.5), at(0, 1.3), [[0, '#2a6cf0'], [0.3, '#96c4ff'], [0.48, '#f0eeff'], [0.68, '#cf86ff'], [1, '#a22fd8']]) +
+    line('cool', at(0, -2.3), at(0, 2.4), [[0, '#2350d0'], [0.3, '#4b6ae8'], [0.46, '#7d58e0'], [0.62, '#a832d8'], [1, '#55109a']]) +
+    round('glow', 7, [[0, '#4a17a8', 0.55], [0.45, '#27106c', 0.4], [1, '#0c0730', 0]]) +
+    // Light from close to the edge arrives dimmer and more violet.
+    round('paper', 4, [[0.27, '#d8b6ff'], [0.35, '#ebdcff'], [0.5, '#f4f3f8'], [1, '#fafafc']]) +
+    line('beam', at(0.12, -0.8), at(0.12, -8), [[0, '#fff', 0.95], [0.2, '#efe8ff', 0.9], [0.45, '#b08aff', 0.7], [1, '#5a20d0', 0]]) +
+    line('fire', at(0.12, -0.8), at(0.12, -9), [[0, '#c4dcff', 0.5], [0.3, '#8a4cff', 0.8], [1, '#3a10a8', 0]]) +
     `<mask id="fall" maskUnits="userSpaceOnUse" x="-999" y="-999" width="9999" height="9999"><path fill="#fff" d="M-999-999H9999V9999H-999Z"/><path filter="url(#fine)" d="${ring(1.12)}"/></mask>` +
     blur('soft', 0.16) + blur('fine', 0.014) + blur('halo', 0.09) +
-    `<filter id="shade"><feDropShadow dx="0" dy="${n(size * 0.03)}" stdDeviation="${n(size * 0.05)}" flood-color="#0f0302" flood-opacity=".75"/></filter>`;
+    `<filter id="shade"><feDropShadow dx="0" dy="${n(size * 0.03)}" stdDeviation="${n(size * 0.05)}" flood-color="#070418" flood-opacity=".75"/></filter>`;
 
   const art =
     `<path fill="url(#glow)" d="M-999-999H9999V9999H-999Z"/>` +
@@ -194,7 +302,7 @@ function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, heigh
     `<path filter="url(#halo)" stroke="url(#band)" stroke-width="${n(size * 0.3)}" d="${ring(1.12)}"/>` +
     `<path filter="url(#fine)" stroke="url(#band)" stroke-width="${n(size * 0.1)}" d="${ring(1.16)}"/>` +
     `<g filter="url(#fine)">${threads(30, 1.08, 1.4, 0.05, 0.9, 'band', 0.06)}</g></g>` +
-    `<g filter="url(#shade)">${sheets.map((s, i) => draw(s, i === sheets.length - 1)).join('')}</g>` +
+    `<g filter="url(#shade)">${sheets.map((s, i) => draw(s, i === sheets.length - 1, sheets.length - 1 - i)).join('')}</g>` +
     `<path filter="url(#halo)" fill="url(#fire)" d="${jet(0.09, 0.8)}"/><path filter="url(#fine)" fill="url(#fire)" d="${jet(0.05, 1.6)}"/><path filter="url(#fine)" fill="url(#beam)" d="${jet(0.022, 0.3)}"/>` +
     `<path stroke="url(#band)" stroke-width="${n(size * 0.05)}" d="${ring(1)}"/>`;
 
@@ -214,14 +322,14 @@ const save = (name, content) =>
   writeFileSync(new URL(`../public/${name}`, import.meta.url), content);
 
 const icon = scene({ cx: 490, cy: 600, size: 97, turn: 0.26, angle: 3.75, join: 10.86, open: 1.3, pitch: 0.07, gap: 0.48, width: 1.06, height: 1.5, count: 16, seed: 7 });
-const sky = `<path fill="#0a0304" d="M0 0H1024V1024H0Z"/><g fill="#fff">${stars(70, 1024, 1024, icon.rand)}</g>`;
+const sky = `<path fill="#08061a" d="M0 0H1024V1024H0Z"/><g fill="#fff">${stars(70, 1024, 1024, icon.rand)}</g>`;
 const rim = '<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#8d9098"/><stop offset=".4" stop-color="#3a3c44"/><stop offset="1" stop-color="#55575f"/></linearGradient>';
-const box = 'x="38" y="38" width="948" height="948" rx="214"';
-save('icon.svg', svg(1024, 1024, `${icon.defs}${rim}<clipPath id="box"><rect ${box}/></clipPath>`,
-  `<g clip-path="url(#box)">${sky}${icon.art}</g><rect ${box} fill="none" stroke="url(#rim)" stroke-width="12"/>`));
+const frame = 'x="38" y="38" width="948" height="948" rx="214"';
+save('icon.svg', svg(1024, 1024, `${icon.defs}${rim}<clipPath id="box"><rect ${frame}/></clipPath>`,
+  `<g clip-path="url(#box)">${sky}${icon.art}</g><rect ${frame} fill="none" stroke="url(#rim)" stroke-width="12"/>`));
 // Without corners, for systems that cut their own: the source of icon-full-512.png.
 save('../scripts/icon-full.svg', svg(1024, 1024, icon.defs, sky + icon.art));
 
 const space = scene({ cx: 1200, cy: 750, size: 108, turn: 0.22, angle: 3.75, join: 10.86, open: 1.3, pitch: 0.07, gap: 0.24, width: 0.8, height: 1.02, count: 38, seed: 11 });
 save('space.svg', svg(2400, 1500, space.defs,
-  `<path fill="#0a0304" d="M0 0H2400V1500H0Z"/><g fill="#fff">${stars(260, 2400, 1500, space.rand)}</g>${space.art}`));
+  `<path fill="#08061a" d="M0 0H2400V1500H0Z"/><g fill="#fff">${stars(260, 2400, 1500, space.rand)}</g>${space.art}`));
