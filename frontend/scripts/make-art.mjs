@@ -3,8 +3,8 @@
  * black hole. Run by hand: node scripts/make-art.mjs. The PNG icons in public/
  * are screenshots of the icons in a browser.
  *
- * The documents come in from outside the picture at 10 o'clock and go around one
- * and a half times. The icon shows 16, the wide space.svg has more on the way in.
+ * The documents come in from outside the picture at 10 o'clock and go around
+ * twice. The icon shows 16, the wide space.svg has more on the way in.
  *
  * Lengths are in radii of the hole. Outside of ISCO, the last stable orbit at 3,
  * the documents drift inwards slowly. Inside they fall on the exact path of a
@@ -13,6 +13,8 @@
  * path, into a thin stream. The amount is the tide, 1 + (TIDE / r)^3, at each
  * point of a document, which gets narrower by the same factor. Seen from outside
  * nothing crosses the edge: the last document ends in a line that fades there.
+ * Shape and colours of the hole, the gas and the jet follow the ESO picture
+ * "Anatomy of a black hole".
  */
 import { writeFileSync } from 'node:fs';
 
@@ -49,18 +51,23 @@ function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, heigh
 
   const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
   /**
+   * The edge of the hole in a direction. The far side of the disk is bent up over
+   * the hole, the near side passes in front of it, so it looks cut off below.
+   */
+  const edge = (c, s) => {
+    const [half, power] = s < 0 ? [0.88, 2] : [0.54, 2.7];
+    return (Math.abs(c) ** power + Math.abs(s / half) ** power) ** (-1 / power);
+  };
+  /**
    * A point of the plane on the picture, with a little perspective. Close to the
    * hole its light is bent outwards, so that r = 1 is the edge all around.
    */
   const project = ([x, y]) => {
     const near = 1 / (1 - (y * Math.sqrt(1 - TILT ** 2)) / EYE);
     const [px, py] = [x * near, y * near * TILT];
-    const r = Math.hypot(x, y);
-    const bent = size * (1 + (r / Math.hypot(px, py) - 1) / Math.max(r, 1) ** 1.6);
-    return [
-      cx + bent * (px * cos - py * sin),
-      cy + bent * (px * sin + py * cos),
-    ];
+    const [r, flat] = [Math.hypot(x, y), Math.hypot(px, py)];
+    const bent = size * (1 + (edge(px / flat, py / flat) / flat - 1 / r) * r ** 0.4);
+    return [cx + bent * (px * cos - py * sin), cy + bent * (px * sin + py * cos)];
   };
   const path = (points, close = true) =>
     'M' + points.map((p) => project(p).map(n).join(' ')).join('L') + (close ? 'Z' : '');
@@ -127,21 +134,23 @@ function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, heigh
     walk(gap);
   }
 
-  // Glowing gas: arcs in the plane, brighter and hotter close to the hole.
-  const arcs = (count, from, to, width, opacity, paint) =>
+  // Glowing gas: threads that fall inwards, brighter close to the hole.
+  const threads = (count, from, to, width, opacity, paint, fall = 0.2) =>
     Array.from({ length: count }, () => {
-      const r0 = from + (to - from) * rand() ** 1.6;
-      const [a0, length] = [rand() * 7, 0.7 + rand() * 2.2];
-      const points = Array.from({ length: 16 }, (_, i) => {
-        const a = a0 + (length * i) / 15;
-        const rr = r0 * (1 - (0.06 * i) / 15);
-        return [rr * Math.cos(a), rr * Math.sin(a)];
+      const r0 = from + (to - from) * rand() ** 1.5;
+      const [a0, length] = [rand() * 7, 0.6 + rand() * 1.9];
+      const points = Array.from({ length: 18 }, (_, i) => {
+        const rr = Math.max(1.03, r0 * (1 - (fall * i) / 17));
+        return [rr * Math.cos(a0 + (length * i) / 17), rr * Math.sin(a0 + (length * i) / 17)];
       });
-      const shade = opacity * (0.4 + 0.6 * rand()) * (1 - (0.6 * (r0 - from)) / (to - from));
+      const shade = opacity * (0.35 + 0.65 * rand()) * (1 - (0.6 * (r0 - from)) / (to - from));
       return `<path stroke="url(#${paint})" stroke-width="${n(size * width * (0.3 + rand()))}" opacity="${shade.toFixed(2)}" d="${path(points, false)}"/>`;
     }).join('');
+  const ring = (radius) =>
+    path(Array.from({ length: 120 }, (_, i) => [radius * Math.cos((i * Math.PI) / 60), radius * Math.sin((i * Math.PI) / 60)]));
 
-  const at = (dx, dy) => `${n(cx + dx * size)} ${n(cy + dy * size)}`.split(' ');
+  /** A place on the picture: across the disk and down, before it is turned. */
+  const at = (dx, dy) => [n(cx + size * (dx * cos - dy * sin)), n(cy + size * (dx * sin + dy * cos))];
   const line = (id, [x1, y1], [x2, y2], stops) =>
     `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">${colors(stops)}</linearGradient>`;
   const round = (id, radius, stops) =>
@@ -150,29 +159,44 @@ function scene({ cx, cy, size, turn, angle, join, open, pitch, gap, width, heigh
     stops.map(([at, color, opacity = 1]) => `<stop offset="${at}" stop-color="${color}"${opacity < 1 ? ` stop-opacity="${opacity}"` : ''}/>`).join('');
   const blur = (id, by) =>
     `<filter id="${id}" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="${n(size * by)}"/></filter>`;
-  const circle = (radius, rest) => `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(size * radius)}" ${rest}/>`;
+
+  // The jet leaves at the pole, at a right angle to the disk.
+  const jet = (width, rough) => {
+    const side = (sign) =>
+      Array.from({ length: 41 }, (_, i) => {
+        const up = (i / 40) ** 1.5 * 14;
+        const flare = 0.42 * Math.exp(-up / 0.16);
+        return at(0.12 + sign * (flare + width * (1 + 0.1 * up) * (1 + rough * (rand() - 0.5))), -0.84 - up).join(' ');
+      });
+    return `M${side(-1).join('L')}L${side(1).reverse().join('L')}Z`;
+  };
 
   const defs =
-    line('hot', at(-2, -0.9), at(2, 1.1), [[0, '#4fb8ff'], [0.28, '#a5ecff'], [0.48, '#b79bff'], [0.66, '#ffd08a'], [1, '#ff9a3d']]) +
-    line('cool', at(-4, -1), at(4, 1.4), [[0, '#3d58d8'], [0.45, '#6a4fd0'], [0.75, '#a0608f'], [1, '#5a3fc0']]) +
-    round('glow', 4.4, [[0.2, '#7a5cff', 0.5], [0.45, '#3a2f9a', 0.28], [1, '#1a1650', 0]]) +
+    // From the far side of the disk to the near one: blue, white, yellow, red.
+    line('band', at(0, -1), at(0, 0.95), [[0, '#dfeaff'], [0.4, '#fff6d8'], [0.62, '#ffe680'], [0.8, '#ffc91f'], [1, '#ff9a0a']]) +
+    line('hot', at(0, -1.5), at(0, 1.3), [[0, '#2f7fe0'], [0.3, '#a9ccff'], [0.48, '#fff2cf'], [0.68, '#ffc02e'], [1, '#ff6a12']]) +
+    line('cool', at(0, -2.3), at(0, 2.4), [[0, '#2458b8'], [0.3, '#5c78c8'], [0.46, '#b0707c'], [0.62, '#e0480f'], [1, '#8a0f04']]) +
+    round('glow', 7, [[0, '#a01206', 0.55], [0.45, '#5c0805', 0.4], [1, '#2a0304', 0]]) +
     // Light from close to the edge arrives dimmer and redder.
-    round('paper', 4, [[0.27, '#ffb27a'], [0.33, '#ffe2c2'], [0.5, '#f4f4f6'], [1, '#fafbfd']]) +
-    round('sink', 1.5, [[0.735, '#000'], [0.8, '#fff']]) +
-    `<mask id="fall" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">${circle(1.5, 'fill="url(#sink)"')}<path fill="#fff" fill-rule="evenodd" d="M-999-999H9999V9999H-999ZM${n(cx - 1.49 * size)} ${n(cy)}a${n(1.49 * size)} ${n(1.49 * size)} 0 1 0 ${n(2.98 * size)} 0a${n(1.49 * size)} ${n(1.49 * size)} 0 1 0 ${n(-2.98 * size)} 0Z"/></mask>` +
-    blur('soft', 0.16) + blur('fine', 0.012) + blur('halo', 0.09) +
-    `<filter id="shade"><feDropShadow dx="0" dy="${n(size * 0.03)}" stdDeviation="${n(size * 0.05)}" flood-color="#05030f" flood-opacity=".75"/></filter>`;
+    round('paper', 4, [[0.27, '#ffc58a'], [0.35, '#ffe6c4'], [0.5, '#f6f4f2'], [1, '#fbfafa']]) +
+    line('beam', at(0.12, -0.8), at(0.12, -8), [[0, '#fff', 0.95], [0.2, '#ffe9e4', 0.9], [0.45, '#ff8a70', 0.7], [1, '#d01c0c', 0]]) +
+    line('fire', at(0.12, -0.8), at(0.12, -9), [[0, '#ffb8d8', 0.5], [0.3, '#ff4a2a', 0.8], [1, '#b01008', 0]]) +
+    `<mask id="fall" maskUnits="userSpaceOnUse" x="-999" y="-999" width="9999" height="9999"><path fill="#fff" d="M-999-999H9999V9999H-999Z"/><path filter="url(#fine)" d="${ring(1.12)}"/></mask>` +
+    blur('soft', 0.16) + blur('fine', 0.014) + blur('halo', 0.09) +
+    `<filter id="shade"><feDropShadow dx="0" dy="${n(size * 0.03)}" stdDeviation="${n(size * 0.05)}" flood-color="#0f0302" flood-opacity=".75"/></filter>`;
 
   const art =
     `<path fill="url(#glow)" d="M-999-999H9999V9999H-999Z"/>` +
     `<g fill="none" stroke-linecap="round">` +
-    `<g filter="url(#soft)">${arcs(26, 2.2, 4.2, 0.34, 0.3, 'cool')}${arcs(22, 1.45, 2.3, 0.32, 0.55, 'hot')}</g>` +
-    `<g filter="url(#fine)">${arcs(80, 2, 4.4, 0.03, 0.6, 'cool')}${arcs(120, 1.4, 2.6, 0.03, 1, 'hot')}</g>` +
-    `<path filter="url(#halo)" stroke="#c9d6ff" stroke-opacity=".11" stroke-width="${n(size * 0.5)}" d="${path(middle.filter((_, i) => i % 40 === 0 && i > 250), false)}"/></g>` +
-    circle(1.05, `fill="none" stroke="url(#hot)" stroke-width="${n(size * 0.2)}" filter="url(#halo)"`) +
-    circle(1, 'fill="#000"') +
-    circle(1.01, `fill="none" stroke="url(#hot)" stroke-width="${n(size * 0.035)}"`) +
-    `<g filter="url(#shade)">${sheets.map((s, i) => draw(s, i === sheets.length - 1)).join('')}</g>`;
+    `<g filter="url(#soft)">${threads(34, 2, 5, 0.42, 0.42, 'cool')}${threads(20, 1.4, 2.4, 0.3, 0.55, 'hot')}</g>` +
+    `<path filter="url(#halo)" stroke="#86aef5" stroke-opacity=".16" stroke-width="${n(size * 0.6)}" d="${path(middle.filter((_, i) => i % 40 === 0 && i > 1200), false)}"/>` +
+    `<g filter="url(#fine)">${threads(110, 1.9, 5, 0.035, 0.75, 'cool')}${threads(130, 1.35, 2.7, 0.04, 0.95, 'hot')}</g>` +
+    `<path filter="url(#halo)" stroke="url(#band)" stroke-width="${n(size * 0.3)}" d="${ring(1.12)}"/>` +
+    `<path filter="url(#fine)" stroke="url(#band)" stroke-width="${n(size * 0.1)}" d="${ring(1.16)}"/>` +
+    `<g filter="url(#fine)">${threads(30, 1.08, 1.4, 0.05, 0.9, 'band', 0.06)}</g></g>` +
+    `<g filter="url(#shade)">${sheets.map((s, i) => draw(s, i === sheets.length - 1)).join('')}</g>` +
+    `<path filter="url(#halo)" fill="url(#fire)" d="${jet(0.09, 0.8)}"/><path filter="url(#fine)" fill="url(#fire)" d="${jet(0.05, 1.6)}"/><path filter="url(#fine)" fill="url(#beam)" d="${jet(0.022, 0.3)}"/>` +
+    `<path stroke="url(#band)" stroke-width="${n(size * 0.05)}" d="${ring(1)}"/>`;
 
   return { defs, art, rand };
 }
@@ -189,8 +213,8 @@ const svg = (width, height, defs, body) =>
 const save = (name, content) =>
   writeFileSync(new URL(`../public/${name}`, import.meta.url), content);
 
-const icon = scene({ cx: 478, cy: 560, size: 106, turn: 0.1, angle: 0.8, join: 7.72, open: 1.3, pitch: 0.1, gap: 0.27, width: 0.98, height: 1.29, count: 16, seed: 7 });
-const sky = `<path fill="#080a18" d="M0 0H1024V1024H0Z"/><g fill="#fff">${stars(70, 1024, 1024, icon.rand)}</g>`;
+const icon = scene({ cx: 490, cy: 600, size: 97, turn: 0.26, angle: 3.75, join: 10.86, open: 1.3, pitch: 0.07, gap: 0.48, width: 1.06, height: 1.5, count: 16, seed: 7 });
+const sky = `<path fill="#0a0304" d="M0 0H1024V1024H0Z"/><g fill="#fff">${stars(70, 1024, 1024, icon.rand)}</g>`;
 const rim = '<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#8d9098"/><stop offset=".4" stop-color="#3a3c44"/><stop offset="1" stop-color="#55575f"/></linearGradient>';
 const box = 'x="38" y="38" width="948" height="948" rx="214"';
 save('icon.svg', svg(1024, 1024, `${icon.defs}${rim}<clipPath id="box"><rect ${box}/></clipPath>`,
@@ -198,6 +222,6 @@ save('icon.svg', svg(1024, 1024, `${icon.defs}${rim}<clipPath id="box"><rect ${b
 // Without corners, for systems that cut their own: the source of icon-full-512.png.
 save('../scripts/icon-full.svg', svg(1024, 1024, icon.defs, sky + icon.art));
 
-const space = scene({ cx: 1200, cy: 720, size: 118, turn: 0.22, angle: 0.8, join: 7.72, open: 1.3, pitch: 0.1, gap: 0.24, width: 0.8, height: 1.02, count: 30, seed: 11 });
+const space = scene({ cx: 1200, cy: 750, size: 108, turn: 0.22, angle: 3.75, join: 10.86, open: 1.3, pitch: 0.07, gap: 0.24, width: 0.8, height: 1.02, count: 38, seed: 11 });
 save('space.svg', svg(2400, 1500, space.defs,
-  `<path fill="#080a18" d="M0 0H2400V1500H0Z"/><g fill="#fff">${stars(260, 2400, 1500, space.rand)}</g>${space.art}`));
+  `<path fill="#0a0304" d="M0 0H2400V1500H0Z"/><g fill="#fff">${stars(260, 2400, 1500, space.rand)}</g>${space.art}`));
