@@ -65,7 +65,7 @@
   const current = $derived<Hit | null>(hits[index] ?? null);
   const parts = $derived(splitSimilar(hits));
   // Without a search there is no percentage: the list is a tree by date.
-  const years = $derived(current?.match === null ? byDate(hits) : []);
+  const years = $derived(hits[0]?.match === null ? byDate(hits) : []);
   /** Which years and months of the tree are open, by key. */
   const open = $state<Record<string, boolean>>({});
 
@@ -111,6 +111,8 @@
       index = selectIndex(ordered, asked === listed ? (current?.id ?? null) : null);
       listed = asked;
       hits = ordered;
+      // The full window has no way out without a document.
+      if (!ordered[index]) full = false;
       ignored = answer.ignored;
       similarWords = answer.similar;
       loaded = true;
@@ -390,6 +392,8 @@
 
   {#if failure}
     <p class="empty" role="alert">{failure}</p>
+  {:else if hits.length && !current}
+    <p class="empty eaten">{t.eaten(hits.length)}</p>
   {:else if loaded && !current}
     <p class="empty">{query.trim() ? t.noMatch : t.noPdf}</p>
   {:else if current && view.failed}

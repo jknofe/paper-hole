@@ -60,10 +60,13 @@ export function keyAction(
   return arrows[event.key] ?? null;
 }
 
-/** The best match opens by itself; a refresh keeps the open document. */
+/**
+ * The best match opens by itself; a refresh keeps the open document. Without a
+ * search there is no best match, and nothing opens: -1.
+ */
 export function selectIndex(hits: Hit[], keep: number | null): number {
   const kept = hits.findIndex((hit) => hit.id === keep);
-  return kept < 0 ? 0 : kept;
+  return kept < 0 && hits[0]?.match !== null ? 0 : kept;
 }
 
 export function step(index: number, by: number, length: number): number {

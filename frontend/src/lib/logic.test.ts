@@ -51,6 +51,14 @@ describe('result list', () => {
     expect(selectIndex(hits, 99)).toBe(0);
   });
 
+  it('opens nothing without a search, until a document is chosen', () => {
+    const tree = [1, 2].map((id) => ({ id, match: null }) as Hit);
+    expect(selectIndex(tree, null)).toBe(-1);
+    expect(selectIndex(tree, 2)).toBe(1);
+    expect(step(-1, 1, 2)).toBe(0);
+    expect(step(-1, -1, 2)).toBe(0);
+  });
+
   it('stops at both ends and loads the neighbours ahead', () => {
     expect([step(0, -1, 4), step(3, 1, 4), step(1, 1, 4)]).toEqual([0, 3, 2]);
     expect(neighbours(hits, 0).map((h) => h.id)).toEqual([2]);
