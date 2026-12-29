@@ -132,7 +132,7 @@
 body { overflow: clip; }
 button.hit { width: 100%; text-align: left; font: inherit; color: inherit; cursor: default; }
 .left { grid-area: 1 / 1; display: flex; flex-direction: column; min-height: 0; }
-.left .results { flex: 1; }
+.left .results { flex: 1; background: color-mix(in srgb, var(--panel) 15%, transparent); }
 .import { margin: 0 0 10px 10px; }
 .import .button { width: 100%; height: 36px; justify-content: center; border-radius: 18px; }
 .import p { margin: 0 18px 8px; color: var(--muted); font-size: 12px; }
@@ -173,8 +173,9 @@ a.button { color: inherit; text-decoration: none; }
 /* Without an open document: space, dark in both themes. The hole is in the
    middle of the preview, so the picture is moved by half of the left panel. */
 body:has(.eaten) { background: #08061a url(/space.svg) calc(50% + 150px) 50% / max(100vw + 300px, 160vh) auto no-repeat; }
-.viewer:has(.eaten), body:has(.eaten) .import p { color-scheme: dark; }
-.viewer:has(.eaten) { color: var(--text); }
+.viewer:has(.eaten), body:has(.eaten) .left { color-scheme: dark; color: var(--text); }
+/* Keeps the list readable where white documents pass behind it. */
+body:has(.eaten) .results { text-shadow: 0 0 2px #08061a, 0 0 4px #08061a, 0 0 8px #08061a; }
 .viewer:has(.eaten) .glass::before { display: none; }
 .eaten { inset: auto 20px 5vh; color: var(--text); font-size: 15px; font-weight: 600; opacity: .25; text-shadow: 0 1px 12px #08061a; }
 .away { display: none !important; }
