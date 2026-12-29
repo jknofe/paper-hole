@@ -15,19 +15,17 @@ class WordMatch:
     score: int
     pages: set[int] = field(default_factory=set)
     terms: set[str] = field(default_factory=set)
-    relevance: float = 0.0
 
 
 def _exact(db: sqlite3.Connection, word: str) -> dict[int, WordMatch]:
     matches: dict[int, WordMatch] = {}
     rows = db.execute(
-        "SELECT doc_id, page, text, bm25(pages) AS rank FROM pages WHERE pages MATCH ?",
+        "SELECT doc_id, page, text FROM pages WHERE pages MATCH ?",
         (fts_quote(word),),
     )
     for row in rows:
         match = matches.setdefault(row["doc_id"], WordMatch(95, terms={word}))
         match.pages.add(row["page"])
-        match.relevance -= row["rank"]
         if match.score < 100 and has_whole_word(row["text"], word):
             match.score = 100
     return matches
@@ -75,7 +73,6 @@ def _similar(db: sqlite3.Connection, word: str, skip: set[int]) -> dict[int, Wor
             if score == match.score:
                 match.pages.add(page)
                 match.terms.add(term)
-                match.relevance += 1
     return matches
 
 
@@ -130,8 +127,8 @@ def search(db: sqlite3.Connection, query: str) -> dict:
         # max() keeps the first of equals, which is the earliest page.
         best = max(pages, key=lambda page: sum(page in hit.pages for hit in hits))
         terms = set().union(*(hit.terms for hit in hits))
-        relevance = sum(hit.relevance for hit in hits)
-        order = (-score, -relevance, -row["mtime_ns"], row["path"])
+        # Newest first; matches with typos follow the exact ones.
+        order = (score < 95, -row["mtime_ns"], row["path"])
         match = score * searched // typed
         ranked.append((order, _result(row, match, score < 95, best, _highlights(terms))))
         for hit in hits:

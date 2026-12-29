@@ -61,19 +61,19 @@ def test_short_words_and_digits_match_exactly_only(db):
     assert found(db, "202") == [("a.pdf", 95)]
 
 
-def test_exact_before_similar_then_relevance(db):
-    add(db, "similar.pdf", "vertrog")
-    add(db, "inside.pdf", "mietvertrag")
-    add(db, "whole.pdf", "vertrag")
-    assert found(db, "vertrag") == [("whole.pdf", 100), ("inside.pdf", 95), ("similar.pdf", 86)]
-
-
-def test_same_percentage_sorts_by_relevance(db):
-    add(db, "often.pdf", "vertrag vertrag vertrag vertrag", mtime=1)
-    add(db, "once.pdf", "vertrag and a long run of other words around it", mtime=2)
-    for number in range(3):
-        add(db, f"other{number}.pdf", "unrelated")
-    assert found(db, "vertrag") == [("often.pdf", 100), ("once.pdf", 100)]
+def test_newest_first_with_similar_words_after_the_exact_ones(db):
+    add(db, "whole.pdf", "vertrag vertrag vertrag", mtime=1)
+    add(db, "inside.pdf", "mietvertrag", mtime=2)
+    add(db, "newest.pdf", "vertrag", mtime=3)
+    add(db, "similar-old.pdf", "vertrog", mtime=4)
+    add(db, "similar-new.pdf", "vertrog", mtime=5)
+    assert found(db, "vertrag") == [
+        ("newest.pdf", 100),
+        ("inside.pdf", 95),
+        ("whole.pdf", 100),
+        ("similar-new.pdf", 86),
+        ("similar-old.pdf", 86),
+    ]
 
 
 def test_best_page_has_most_words_then_comes_first(db):

@@ -61,8 +61,8 @@ export function keyAction(
 }
 
 /**
- * The best match opens by itself; a refresh keeps the open document. Without a
- * search there is no best match, and nothing opens: -1.
+ * The first result opens by itself; a refresh keeps the open document. Without a
+ * search nothing opens: -1.
  */
 export function selectIndex(hits: Hit[], keep: number | null): number {
   const kept = hits.findIndex((hit) => hit.id === keep);
