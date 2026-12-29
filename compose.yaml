@@ -11,10 +11,15 @@ services:
     volumes:
       - type: bind
         source: ${PDF_DIR:-${HOME}/paper-hole-pdfs}
-        target: /pdfs
+        target: /library/pdfs
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ${IMPORT_DIR:-${HOME}/paper-hole-import}
+        target: /library/import
+        bind:
+          create_host_path: true
       - data:/data
     restart: unless-stopped
 

@@ -21,19 +21,34 @@ your computer" under Docker Desktop, Settings, General.
 In Chrome, the page can be installed as an app: menu, "Cast, save and share",
 "Install page as app".
 
-## Folder
+## Folders
 
-The default is `~/paper-hole-pdfs`, which must exist. For another folder:
+| Setting | Default | Use |
+| --- | --- | --- |
+| `PDF_DIR` | `~/paper-hole-pdfs` | your existing PDFs, only read, must exist |
+| `IMPORT_DIR` | `~/paper-hole-import` | imported PDFs, created if missing |
+
+To choose other folders, put them in a `.env` file next to `compose.yaml` and
+run `docker compose up -d` again:
 
 ```sh
-PDF_DIR=/path/to/folder docker compose up -d
+PDF_DIR=/Users/me/Documents/scans
+IMPORT_DIR=/Users/me/Documents/paper-hole
 ```
 
-`PDF_DIR` can also be set in a `.env` file next to `compose.yaml`.
+The app shows both folders as one list. Neither may be inside the other, or
+documents are listed twice.
+
+## Import
+
+The Import button is below the list while the search bar is empty. A PDF is
+saved as `<IMPORT_DIR>/<year>/<month>/<name>.pdf`, by its own modification date,
+which it keeps. If the name is taken, the new file gets a number. Nothing is
+overwritten or deleted.
 
 ## Rescan
 
-The folder is scanned at start and with the Rescan button above the result
+The folders are scanned at start, after an import and with the Rescan button above the result
 list. Only new and changed files are read again.
 
 ## Keys

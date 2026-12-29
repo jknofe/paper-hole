@@ -6,6 +6,7 @@
     byDate,
     dateKeys,
     fileUrl,
+    importUrl,
     keyAction,
     latestOnly,
     matchClass,
@@ -29,6 +30,7 @@
     rescan: 'M13.5 8a5.5 5.5 0 1 1-1.7-4M13.6 1.8v2.9h-2.9',
     previous: 'M10 3 5 8l5 5',
     next: 'm6 3 5 5-5 5',
+    import: 'M8 10.2V2M4.8 5.2 8 2l3.2 3.2M2.8 13.5h10.4',
     download: 'M8 2v8M4.8 7 8 10.2 11.2 7M2.8 13.5h10.4',
   };
   const themes: [Theme, string][] = [
@@ -52,7 +54,10 @@
   let view = $state<ViewState>({ page: 0, pages: 0, failed: false });
   let theme = $state(storedTheme(localStorage.getItem('theme')));
 
+  let importing = $state({ running: false, done: 0, total: 0, failed: [] as string[] });
+
   let search: HTMLInputElement;
+  let picker: HTMLInputElement;
   let list: HTMLDivElement;
   let pages: HTMLDivElement;
   let preview: Preview | undefined = $state.raw();
@@ -142,6 +147,29 @@
     if (scan.running) polling = setTimeout(() => void poll(), 500);
   }
 
+  async function importFiles(files: File[]): Promise<void> {
+    if (!files.length) return;
+    importing = { running: true, done: 0, total: files.length, failed: [] };
+    for (const file of files) {
+      const response = await fetch(importUrl(file.lastModified), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', 'X-File-Name': encodeURIComponent(file.name) },
+        body: file,
+      }).catch(() => null);
+      if (!response?.ok) importing.failed.push(file.name);
+      importing.done += 1;
+    }
+    importing.running = false;
+    await poll('POST');
+  }
+
+  function picked(): void {
+    const files = [...(picker.files ?? [])];
+    // Lets the same file be picked again.
+    picker.value = '';
+    void importFiles(files);
+  }
+
   function select(position: number): void {
     index = position;
     list.focus();
@@ -223,61 +251,78 @@
   </li>
 {/snippet}
 
-<nav class={['results', { away: full }]} aria-label={t.results}>
-  <div class="top">
-    <div class="name">
-      <svg viewBox="0 0 22 22" aria-hidden="true">
-        <rect width="22" height="22" rx="5.5" fill="var(--text)" />
-        <path d="M6.5 4.5h6l3 3v10h-9z" fill="var(--desk)" />
-        <circle cx="11" cy="12" r="2.4" fill="var(--text)" />
-      </svg>
-      Paper Hole
+<div class={['left', { away: full }]}>
+  <nav class="results" aria-label={t.results}>
+    <div class="top">
+      <div class="name">
+        <svg viewBox="0 0 22 22" aria-hidden="true">
+          <rect width="22" height="22" rx="5.5" fill="var(--text)" />
+          <path d="M6.5 4.5h6l3 3v10h-9z" fill="var(--desk)" />
+          <circle cx="11" cy="12" r="2.4" fill="var(--text)" />
+        </svg>
+        Paper Hole
+      </div>
+      <button
+        class={['round', 'rescan', { running: scan.running }]}
+        type="button"
+        title={t.rescan}
+        aria-label={t.rescan}
+        disabled={scan.running}
+        onclick={() => void poll('POST')}
+      >
+        {#if scan.running}<span role="status">{scan.done} / {scan.total}</span>{/if}
+        <Icon path={icons.rescan} />
+      </button>
     </div>
-    <button
-      class={['round', 'rescan', { running: scan.running }]}
-      type="button"
-      title={t.rescan}
-      aria-label={t.rescan}
-      disabled={scan.running}
-      onclick={() => void poll('POST')}
-    >
-      {#if scan.running}<span role="status">{scan.done} / {scan.total}</span>{/if}
-      <Icon path={icons.rescan} />
-    </button>
-  </div>
-  {#if scan.error}<p class="note" role="alert">{t.scanErrors[scan.error]}</p>{/if}
-  {#if ignored.length}
-    <p class="note" role="status">{t.ignored} {ignored.join(', ')}</p>
-  {/if}
-  <div class="list" tabindex="-1" bind:this={list}>
-    {#each years as year (year.key)}
-      <details class="year" bind:open={open[year.key]}>
-        <summary><Icon path={icons.next} />{year.key}</summary>
-        {#each year.months as month (month.key)}
-          <details class="month" bind:open={open[month.key]}>
-            <summary><Icon path={icons.next} />{monthName(month.hits[0].hit.modified)}</summary>
-            <ol>
-              {#each month.hits as { hit, position } (hit.id)}{@render row(hit, position)}{/each}
-            </ol>
-          </details>
-        {/each}
-      </details>
-    {:else}
-      <ol>
-        {#each parts[0] as hit, position (hit.id)}{@render row(hit, position)}{/each}
-      </ol>
-    {/each}
-    {#if parts[1].length}
-      <p class="similar">{t.similar}<b>{similarWords.join(', ')}</b></p>
-      <ol>
-        {#each parts[1] as hit, position (hit.id)}{@render row(hit, parts[0].length + position)}{/each}
-      </ol>
+    {#if scan.error}<p class="note" role="alert">{t.scanErrors[scan.error]}</p>{/if}
+    {#if ignored.length}
+      <p class="note" role="status">{t.ignored} {ignored.join(', ')}</p>
     {/if}
-  </div>
-  <div class="keys">
-    <span><kbd>←→</kbd>{t.keyDocument}</span><span><kbd>↑↓</kbd>{t.keyScroll}</span><span><kbd>/</kbd>{t.keySearch}</span>
-  </div>
-</nav>
+    <div class="list" tabindex="-1" bind:this={list}>
+      {#each years as year (year.key)}
+        <details class="year" bind:open={open[year.key]}>
+          <summary><Icon path={icons.next} />{year.key}</summary>
+          {#each year.months as month (month.key)}
+            <details class="month" bind:open={open[month.key]}>
+              <summary><Icon path={icons.next} />{monthName(month.hits[0].hit.modified)}</summary>
+              <ol>
+                {#each month.hits as { hit, position } (hit.id)}{@render row(hit, position)}{/each}
+              </ol>
+            </details>
+          {/each}
+        </details>
+      {:else}
+        <ol>
+          {#each parts[0] as hit, position (hit.id)}{@render row(hit, position)}{/each}
+        </ol>
+      {/each}
+      {#if parts[1].length}
+        <p class="similar">{t.similar}<b>{similarWords.join(', ')}</b></p>
+        <ol>
+          {#each parts[1] as hit, position (hit.id)}{@render row(hit, parts[0].length + position)}{/each}
+        </ol>
+      {/if}
+    </div>
+    <div class="keys">
+      <span><kbd>←→</kbd>{t.keyDocument}</span><span><kbd>↑↓</kbd>{t.keyScroll}</span><span><kbd>/</kbd>{t.keySearch}</span>
+    </div>
+  </nav>
+  {#if !query}
+    <div class="import">
+      {#if importing.total && !importing.running}
+        <p role="status">
+          {t.imported(importing.total - importing.failed.length)}
+          {#if importing.failed.length}<b>{t.notImported} {importing.failed.join(', ')}</b>{/if}
+        </p>
+      {/if}
+      <button class="button" type="button" disabled={importing.running} onclick={() => picker.click()}>
+        <Icon path={icons.import} />
+        {importing.running ? t.importing(importing.done, importing.total) : t.import}
+      </button>
+    </div>
+  {/if}
+  <input type="file" accept="application/pdf,.pdf" multiple hidden bind:this={picker} onchange={picked} />
+</div>
 
 <main class={['viewer', { full }]}>
   <header class="glass">

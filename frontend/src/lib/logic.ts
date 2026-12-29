@@ -136,6 +136,12 @@ export function byDate(hits: Hit[]): Year[] {
   return years;
 }
 
+/** Where an imported file is filed: by its own date, in the user's time zone. */
+export function importUrl(modified: number): string {
+  const day = new Date(modified);
+  return `/api/import?year=${day.getFullYear()}&month=${day.getMonth() + 1}&modified=${modified}`;
+}
+
 export function fileUrl(hit: Hit): string {
   return `/api/documents/${hit.id}/file?v=${hit.version}`;
 }

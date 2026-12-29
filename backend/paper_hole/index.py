@@ -162,6 +162,7 @@ class Scanner:
         self.thumbs = data / "thumbs"
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._again = False
         self._status = {"running": False, "done": 0, "total": 0, "error": None, "finished": 0}
         create(self.database)
         self.thumbs.mkdir(exist_ok=True)
@@ -174,9 +175,10 @@ class Scanner:
             return dict(self._status)
 
     def start(self) -> None:
-        """Scan in the background, unless a scan is already running."""
+        """Scan in the background; during a scan, once more after it."""
         with self._lock:
             if self._status["running"]:
+                self._again = True
                 return
             self._status.update(running=True, done=0, total=0, error=None)
             self._thread = threading.Thread(target=self._run, daemon=True)
@@ -191,15 +193,19 @@ class Scanner:
             self._status.update(values)
 
     def _run(self) -> None:
-        try:
-            self._scan()
-        except Exception:
-            log.exception("scan failed")
-            self._update(error="failed")
-        finally:
+        while True:
+            try:
+                self._scan()
+            except Exception:
+                log.exception("scan failed")
+                self._update(error="failed")
             with self._lock:
-                self._status["running"] = False
                 self._status["finished"] += 1
+                if not self._again:
+                    self._status["running"] = False
+                    return
+                self._again = False
+                self._status.update(done=0, total=0, error=None)
 
     def _scan(self) -> None:
         if not self.root.is_dir():
