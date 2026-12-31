@@ -3,17 +3,28 @@
     DEFAULT_BLUR,
     DISK_BLUR_IDS,
     generateBlackHole,
+    isEventHorizonTarget,
     JET_BLUR_IDS,
     VIEWBOX_HEIGHT,
     VIEWBOX_WIDTH,
   } from './black-hole';
 
-  let { seed, blur = DEFAULT_BLUR }: { seed: number; blur?: number } = $props();
+  let {
+    seed,
+    blur = DEFAULT_BLUR,
+    onreseed,
+  }: { seed: number; blur?: number; onreseed?: () => void } = $props();
 
   let svgEl: SVGSVGElement | undefined = $state();
   let repaintTick = 0;
 
   const scene = $derived(generateBlackHole(seed, { blur }));
+
+  function handleClick(event: MouseEvent): void {
+    if (isEventHorizonTarget(event.target)) {
+      onreseed?.();
+    }
+  }
 
   // Keep Safari/WebKit Gaussian blur repainted cleanly after every reseed.
   $effect(() => {
@@ -80,12 +91,14 @@
 </script>
 
 <div class="space-bg" aria-hidden="true">
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <svg
     bind:this={svgEl}
     class="space-svg"
     xmlns="http://www.w3.org/2000/svg"
     viewBox="0 0 {VIEWBOX_WIDTH} {VIEWBOX_HEIGHT}"
     preserveAspectRatio="xMidYMid meet"
+    onclick={handleClick}
   >
     {@html scene.body}
   </svg>

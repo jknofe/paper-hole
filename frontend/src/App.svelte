@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import BlackHole from './lib/BlackHole.svelte';
-  import { nextSeed, shouldReseed } from './lib/black-hole';
+  import { nextSeed } from './lib/black-hole';
   import Icon from './lib/Icon.svelte';
   import { date, language, monthName, t, type ScanError } from './lib/i18n';
   import {
@@ -114,7 +114,6 @@
     try {
       const answer = await fetchResults(asked);
       if (!answer) return;
-      if (shouldReseed(listed, asked)) holeSeed = nextSeed(holeSeed);
       const ordered = answer.results[0]?.match === null ? treeOrder(answer.results) : answer.results;
       index = selectIndex(ordered, asked === listed ? (current?.id ?? null) : null);
       listed = asked;
@@ -252,7 +251,7 @@
 {/snippet}
 
 {#if showSpace}
-  <BlackHole seed={holeSeed} />
+  <BlackHole seed={holeSeed} onreseed={() => (holeSeed = nextSeed(holeSeed))} />
 {/if}
 
 <div class={['left', { away: full }]}>

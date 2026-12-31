@@ -173,8 +173,10 @@ a.button { color: inherit; text-decoration: none; }
 /* Without an open document: live seeded black hole, dark in both themes. The
    hole is centered in the preview pane (shifted right by half the 300px sidebar). */
 .space-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: #020206; }
-.space-svg { position: absolute; top: 0; left: 0; width: calc(100vw + 300px); height: 100dvh; display: block; overflow: visible; shape-rendering: geometricPrecision; }
+.space-svg { position: absolute; top: 0; left: 0; width: calc(100vw + 300px); height: 100dvh; display: block; overflow: visible; shape-rendering: geometricPrecision; pointer-events: none; }
+.space-svg #event-horizon { pointer-events: fill; }
 .left, .viewer { position: relative; z-index: 1; }
+body:has(.space-bg) .viewer, body:has(.space-bg) .pages, body:has(.space-bg) .empty { pointer-events: none; }
 body:has(.space-bg) { background: #020206; }
 body:has(.space-bg) .viewer, body:has(.space-bg) .left { color-scheme: dark; color: var(--text); }
 /* Keeps the list readable where white documents pass behind it. */

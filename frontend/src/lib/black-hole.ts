@@ -16,7 +16,8 @@ export const DISK_CY = 610;
 export const BH_CX = 800;
 export const BH_CY = 582;
 export const BH_R = 134;
-export const DEFAULT_BLUR = 1.5;
+export const DEFAULT_BLUR = 4.0;
+export const EVENT_HORIZON_ID = 'event-horizon';
 
 export const DISK_BLUR_IDS = [
   'disk-back-group',
@@ -92,16 +93,8 @@ export function nextSeed(
   return candidate;
 }
 
-/**
- * True when a completed search represents a new trimmed query distinct from
- * the previously listed query. Initial load (`previousQuery === null`) does not
- * trigger an extra reseed.
- */
-export function shouldReseed(
-  previousQuery: string | null,
-  nextQuery: string,
-): boolean {
-  return previousQuery !== null && nextQuery.trim() !== previousQuery.trim();
+export function isEventHorizonTarget(target: EventTarget | null): boolean {
+  return (target as { id?: string } | null)?.id === EVENT_HORIZON_ID;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -1657,7 +1650,7 @@ export function generateBlackHole(
 
   // Event horizon shadow & sharp unblurred double photon ring
   const horizon = tag('circle', {
-    id: 'event-horizon',
+    id: EVENT_HORIZON_ID,
     cx: BH_CX,
     cy: BH_CY,
     r: BH_R,

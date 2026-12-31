@@ -7,11 +7,12 @@ import {
   DISK_BLUR_IDS,
   DISK_CY,
   DISK_INCLINATION,
+  EVENT_HORIZON_ID,
   generateBlackHole,
+  isEventHorizonTarget,
   JET_BLUR_IDS,
   nextSeed,
   projectDiskPoint,
-  shouldReseed,
   SYS_CX,
   SYS_CY,
   SYS_TILT_DEG,
@@ -43,11 +44,12 @@ describe('black hole generator', () => {
 
   it('emits cross-browser single-pass feGaussianBlur filters with no feMerge or mix-blend-mode', () => {
     const scene = generateBlackHole(7);
+    expect(DEFAULT_BLUR).toBe(4);
     expect(scene.blur).toBe(DEFAULT_BLUR);
     expect(scene.body).toContain('id="diskLightBlur"');
     expect(scene.body).toContain('id="jetLightBlur"');
     expect(scene.body).toContain('filterUnits="userSpaceOnUse"');
-    expect(scene.body).toContain(`stdDeviation="${DEFAULT_BLUR.toFixed(1)}"`);
+    expect(scene.body).toContain('stdDeviation="4.0"');
     expect(scene.body).not.toContain('<feMerge');
     expect(scene.body).not.toContain('mix-blend-mode');
 
@@ -120,6 +122,16 @@ describe('black hole generator', () => {
     expect(scene.body).not.toContain('Infinity');
   });
 
+  it('emits the clickable event horizon circle inside the tilted system', () => {
+    const scene = generateBlackHole(11);
+    const sysPos = scene.body.indexOf('id="bh-system"');
+    const horizonMatch = scene.body.match(
+      new RegExp(`<circle id="${EVENT_HORIZON_ID}"[^>]*fill="url\\(#horizonGrad\\)"[^>]*/>`),
+    );
+    expect(horizonMatch).not.toBeNull();
+    expect(scene.body.indexOf(horizonMatch![0])).toBeGreaterThan(sysPos);
+  });
+
   it('fades the plunging document only at its left-limb tip without bisecting the body', () => {
     const scene = generateBlackHole(11);
     const match = scene.body.match(
@@ -175,12 +187,11 @@ describe('reseeding helpers', () => {
     expect(nextSeed(0, () => 0)).toBe(1);
   });
 
-  it('reseeds only when a search query changes after initial load', () => {
-    expect(shouldReseed(null, '')).toBe(false);
-    expect(shouldReseed('', '')).toBe(false);
-    expect(shouldReseed('foo', 'foo ')).toBe(false);
-    expect(shouldReseed('', 'foo')).toBe(true);
-    expect(shouldReseed('foo', 'bar')).toBe(true);
-    expect(shouldReseed('foo', '')).toBe(true);
+  it('triggers reseed only for the event horizon element target', () => {
+    expect(isEventHorizonTarget({ id: EVENT_HORIZON_ID } as unknown as EventTarget)).toBe(true);
+    expect(isEventHorizonTarget({ id: 'photon-ring' } as unknown as EventTarget)).toBe(false);
+    expect(isEventHorizonTarget({ id: '' } as unknown as EventTarget)).toBe(false);
+    expect(isEventHorizonTarget({} as EventTarget)).toBe(false);
+    expect(isEventHorizonTarget(null)).toBe(false);
   });
 });
