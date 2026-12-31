@@ -4,14 +4,11 @@ import mimetypes
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
-from urllib.parse import unquote
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .importing import Library, NotAPdf
 from .index import Scanner, connect
 from .search import search
 
@@ -27,16 +24,18 @@ def create_app(
     root: Path,
     data: Path,
     static: Path | None = None,
-    own: Path | None = None,
-    inbox: Path | None = None,
+    scan_interval: float = 0,
 ) -> FastAPI:
-    """own is the folder inside root for imported PDFs; inbox is emptied into it."""
-    scanner = Scanner(root, data)
+    scanner = Scanner(root, data, interval=scan_interval)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         scanner.start()
-        yield
+        scanner.start_periodic()
+        try:
+            yield
+        finally:
+            scanner.stop()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.scanner = scanner
@@ -82,31 +81,6 @@ def create_app(
         scanner.start()
         return scanner.status()
 
-    if own:
-        library = Library(scanner, own, inbox)
-        scanner.before_scan = library.collect
-
-        @app.post("/api/import", status_code=201)
-        async def import_pdf(
-            request: Request,
-            response: Response,
-            year: Annotated[int, Query(ge=1900, le=9999)],
-            month: Annotated[int, Query(ge=1, le=12)],
-            modified: Annotated[int, Query(ge=0, description="milliseconds")],
-            # A header, because the log shows URLs and file names are private.
-            x_file_name: Annotated[str, Header()],
-        ) -> None:
-            # Also keeps other websites out: browsers let them send only plain types.
-            if request.headers.get("content-type") != "application/pdf":
-                raise HTTPException(415)
-            try:
-                name = unquote(x_file_name)
-                added = await library.upload(name, year, month, modified / 1000, request.stream())
-            except NotAPdf:
-                raise HTTPException(415) from None
-            if not added:
-                response.status_code = 200
-
     if static:
         # Otherwise browsers keep the old page, and its old scripts, after an update.
         @app.get("/")
@@ -120,9 +94,8 @@ def create_app(
 def app() -> FastAPI:
     """Entry point for uvicorn --factory, configured by the container."""
     return create_app(
-        Path(os.environ.get("LIBRARY_ROOT", "/library")),
+        Path(os.environ.get("PDF_ROOT", "/pdfs")),
         Path(os.environ.get("DATA_DIR", "/data")),
         Path(os.environ.get("STATIC_DIR", "/app/static")),
-        Path(os.environ.get("OWN_ROOT", "/library/own")),
-        Path(os.environ.get("IMPORT_ROOT", "/import")),
+        max(0.0, float(os.environ.get("SCAN_INTERVAL", "60"))),
     )

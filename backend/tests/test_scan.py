@@ -1,5 +1,6 @@
 import os
 import shutil
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -53,13 +54,16 @@ def test_rescan_handles_added_changed_and_removed_files(tmp_path, folder, read):
             "B.PDF": "error",
         }
         read.clear()
-        assert rescan(client)["total"] == 0 and read == []
+        before_rev = client.get("/api/scan").json()["revision"]
+        unchanged = rescan(client)
+        assert unchanged["total"] == 0 and unchanged["revision"] == before_rev and read == []
 
         (folder / "c.pdf").write_bytes(b"gamma")
         (folder / "a.pdf").write_bytes(b"omega, longer")
         (folder / "sub" / "B.PDF").unlink()
         status = rescan(client)
         assert (status["done"], status["total"], status["error"]) == (2, 2, None)
+        assert status["revision"] > before_rev
         assert sorted(read) == ["a.pdf", "c.pdf"]
         assert set(listed(client)) == {"a.pdf", "c.pdf"}
         assert set(listed(client, "omega")) == {"a.pdf"}
@@ -145,3 +149,29 @@ def test_browsers_ask_for_a_new_page_after_an_update(tmp_path, folder, read):
         page = client.get("/")
     assert page.text == "page"
     assert page.headers["cache-control"] == "no-cache"
+
+
+def test_periodic_rescan_picks_up_new_files(tmp_path, folder, read):
+    with TestClient(create_app(folder, tmp_path / "data", scan_interval=0.05)) as client:
+        scanner = client.app.state.scanner
+        scanner.wait()
+        (folder / "later.pdf").write_bytes(b"delta")
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if "later.pdf" in listed(client):
+                break
+            time.sleep(0.02)
+        assert "later.pdf" in listed(client)
+    assert not scanner._timer_thread.is_alive()
+
+
+def test_zero_scan_interval_disables_periodic_thread(tmp_path, folder, read):
+    with TestClient(create_app(folder, tmp_path / "data", scan_interval=0)) as client:
+        client.app.state.scanner.wait()
+        assert client.app.state.scanner._timer_thread is None
+
+
+def test_import_endpoint_is_removed(tmp_path, folder, read):
+    with TestClient(create_app(folder, tmp_path / "data")) as client:
+        client.app.state.scanner.wait()
+        assert client.post("/api/import").status_code == 404

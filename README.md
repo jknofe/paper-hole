@@ -21,48 +21,30 @@ your computer" under Docker Desktop, Settings, General.
 In Chrome, the page can be installed as an app: menu, "Cast, save and share",
 "Install page as app".
 
-## Folders
+## Folders and settings
 
 | Setting | Default | Use |
 | --- | --- | --- |
-| `PDF_DIR` | `~/paper-hole-pdfs` | your existing PDFs, only read, must exist |
-| `LIBRARY_DIR` | `~/paper-hole-library` | the app's own folder for imported PDFs, created if missing |
-| `IMPORT_DIR` | `~/paper-hole-import` | drop PDFs here; emptied by the import, created if missing |
+| `PDF_DIR` | `~/paper-hole-pdfs` | your PDFs (subfolders included, unsorted is fine), only read, must exist |
+| `SCAN_INTERVAL` | `60` | how often `PDF_DIR` is rescanned automatically, in seconds (`0` disables) |
 
-To choose other folders, put them in a `.env` file next to `compose.yaml` and
-run `docker compose up -d` again:
+To choose another folder or interval, put them in a `.env` file next to
+`compose.yaml` and run `docker compose up -d` again:
 
 ```sh
 PDF_DIR=/Users/me/Documents/scans
-LIBRARY_DIR=/Users/me/Documents/paper-hole
-IMPORT_DIR=/Users/me/Desktop/import
+SCAN_INTERVAL=60
 ```
 
-The app shows `PDF_DIR` and `LIBRARY_DIR` as one list. None of the three folders
-may be inside another.
-
 Files with exactly the same content are listed once, with the oldest date. The
-copies stay in the folders.
-
-## Import
-
-There are two ways to import:
-
-- Put PDFs or folders with PDFs into `IMPORT_DIR` and press Rescan. Each PDF is
-  copied, the copy is checked, and then the PDF is deleted from `IMPORT_DIR`.
-  Other files stay there.
-- Use the Import button, below the list while the search bar is empty. The files
-  you pick are copied and stay where they are.
-
-A PDF is saved as `<LIBRARY_DIR>/<year>/<month>/<name>.pdf`, by its own
-modification date (time zone `TZ`, default `Europe/Berlin`), which it keeps. If the name is taken, the new file gets a number. A PDF
-whose exact content is already in the list is not saved again. Nothing in
-`PDF_DIR` or `LIBRARY_DIR` is overwritten or deleted.
+copies stay in the folder.
 
 ## Rescan
 
-The folders are scanned at start, after an import and with the Rescan button above the result
-list. Only new and changed files are read again.
+The folder is scanned at start, regularly every `SCAN_INTERVAL` seconds, and
+whenever you click the **Rescan folder** button below the list. Only new and
+changed files are read again, and removed files are dropped from the internal
+database. Nothing in `PDF_DIR` is modified or deleted.
 
 ## Keys
 

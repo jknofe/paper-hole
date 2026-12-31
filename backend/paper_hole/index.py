@@ -6,7 +6,7 @@ import os
 import sqlite3
 import subprocess
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -174,16 +174,24 @@ def find_pdfs(root: Path) -> tuple[dict[str, os.stat_result], list[str]]:
 class Scanner:
     """Brings the index in line with the folder, one file at a time."""
 
-    def __init__(self, root: Path, data: Path) -> None:
+    def __init__(self, root: Path, data: Path, interval: float = 0) -> None:
         self.root = root
         self.database = data / "index.sqlite"
         self.thumbs = data / "thumbs"
-        # Brings in new files first; False if some could not be imported.
-        self.before_scan: Callable[[], bool] = lambda: True
+        self._interval = max(0.0, float(interval))
+        self._stop = threading.Event()
+        self._timer_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._again = False
-        self._status = {"running": False, "done": 0, "total": 0, "error": None, "finished": 0}
+        self._status = {
+            "running": False,
+            "done": 0,
+            "total": 0,
+            "error": None,
+            "finished": 0,
+            "revision": 0,
+        }
         create(self.database)
         self.thumbs.mkdir(exist_ok=True)
 
@@ -203,6 +211,23 @@ class Scanner:
             self._status.update(running=True, done=0, total=0, error=None)
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
+
+    def start_periodic(self) -> None:
+        """Trigger a background scan every interval seconds until stop()."""
+        if self._interval <= 0 or self._timer_thread is not None:
+            return
+        self._stop.clear()
+        self._timer_thread = threading.Thread(target=self._periodic, daemon=True)
+        self._timer_thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._timer_thread is not None:
+            self._timer_thread.join(timeout=5)
+
+    def _periodic(self) -> None:
+        while not self._stop.wait(self._interval):
+            self.start()
 
     def wait(self) -> None:
         if self._thread:
@@ -231,9 +256,8 @@ class Scanner:
         if not self.root.is_dir():
             self._update(error="no folder")
             return
-        if not self.before_scan():
-            self._update(error="import")
         found, errors = find_pdfs(self.root)
+        removed = False
         with connect(self.database) as db:
             known = {row["path"]: row for row in db.execute("SELECT * FROM documents")}
             # A folder that could not be listed must not empty the index.
@@ -241,9 +265,14 @@ class Scanner:
                 log.warning("%d folders or files could not be read", len(errors))
                 self._update(error="folders")
             else:
-                for path in known.keys() - found.keys():
+                missing = known.keys() - found.keys()
+                for path in missing:
                     remove(db, known[path]["id"])
                     self.thumbnail(known[path]["id"]).unlink(missing_ok=True)
+                removed = bool(missing)
+        if removed:
+            with self._lock:
+                self._status["revision"] += 1
         todo = sorted(
             path
             for path, stat in found.items()
@@ -253,13 +282,18 @@ class Scanner:
         )
         self._update(total=len(todo))
         for done, path in enumerate(todo, start=1):
+            indexed = False
             try:
                 self._index(path, found[path])
+                indexed = True
             except Exception:
                 # The file name is private and stays out of the log.
                 log.exception("one document could not be indexed")
                 self._update(error="documents")
-            self._update(done=done)
+            with self._lock:
+                self._status["done"] = done
+                if indexed:
+                    self._status["revision"] += 1
         with connect(self.database) as db:
             db.execute("DELETE FROM words WHERE id NOT IN (SELECT word_id FROM postings)")
 

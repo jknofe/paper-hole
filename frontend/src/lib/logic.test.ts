@@ -3,7 +3,6 @@ import {
   byDate,
   dateKeys,
   type Hit,
-  importUrl,
   keyAction,
   latestOnly,
   matchClass,
@@ -86,11 +85,6 @@ describe('date tree', () => {
       ['2025', [['2025-3', [[2, 3]]]]],
     ]);
     expect(byDate([])).toEqual([]);
-  });
-
-  it('files an import under the same year and month', () => {
-    const modified = new Date(2026, 0, 31, 23, 59).getTime();
-    expect(importUrl(modified)).toBe(`/api/import?year=2026&month=1&modified=${modified}`);
   });
 
   it('names the groups to open for a document', () => {

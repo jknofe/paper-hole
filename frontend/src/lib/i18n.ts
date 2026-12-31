@@ -21,11 +21,8 @@ const en = {
   page: (page: number, pages: number) => `Page ${page} / ${pages}`,
   download: 'Download',
   back: 'Esc back',
-  import: 'Import',
-  importing: (done: number, total: number) => `Importing ${done} / ${total}`,
-  imported: (count: number) => `${count} imported`,
-  alreadyThere: (count: number) => `${count} already there`,
-  notImported: 'Could not be imported:',
+  rescanFolder: 'Rescan folder',
+  scanning: (done: number, total: number) => (total ? `Scanning ${done} / ${total}` : 'Scanning…'),
   eaten: (count: number) => `${count} ${count === 1 ? 'doc' : 'docs'} past the event horizon.`,
   noMatch: 'No document matches.',
   noPdf: 'No PDF found in the folder.',
@@ -37,7 +34,6 @@ const en = {
     'no folder': 'The PDF folder is not available.',
     folders: 'Some folders could not be read.',
     documents: 'Some documents could not be indexed.',
-    import: 'Some files in the import folder could not be imported.',
   },
 };
 
@@ -65,11 +61,8 @@ const de: Texts = {
   page: (page, pages) => `Seite ${page} / ${pages}`,
   download: 'Download',
   back: 'Esc zurück',
-  import: 'Importieren',
-  importing: (done, total) => `Importiere ${done} / ${total}`,
-  imported: (count) => `${count} importiert`,
-  alreadyThere: (count) => `${count} schon vorhanden`,
-  notImported: 'Nicht importiert:',
+  rescanFolder: 'Ordner neu einlesen',
+  scanning: (done, total) => (total ? `Lese ein ${done} / ${total}` : 'Lese ein…'),
   eaten: (count) => `${count} ${count === 1 ? 'Dokument' : 'Dokumente'} hinter dem Ereignishorizont.`,
   noMatch: 'Kein passendes Dokument.',
   noPdf: 'Keine PDF im Ordner gefunden.',
@@ -80,7 +73,6 @@ const de: Texts = {
     'no folder': 'Der PDF-Ordner ist nicht verfügbar.',
     folders: 'Einige Ordner konnten nicht gelesen werden.',
     documents: 'Einige Dokumente konnten nicht eingelesen werden.',
-    import: 'Einige Dateien im Import-Ordner konnten nicht importiert werden.',
   },
 };
 

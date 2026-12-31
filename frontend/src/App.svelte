@@ -8,7 +8,6 @@
     byDate,
     dateKeys,
     fileUrl,
-    importUrl,
     keyAction,
     latestOnly,
     matchClass,
@@ -26,13 +25,13 @@
   import { Preview, type ViewState } from './lib/pdf';
 
   const TYPING_PAUSE = 150;
+  const IDLE_POLL = 15_000;
   const icons = {
     search: 'M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2ZM10.5 10.5l3.6 3.6',
     clear: 'm4 4 8 8M12 4l-8 8',
     rescan: 'M13.5 8a5.5 5.5 0 1 1-1.7-4M13.6 1.8v2.9h-2.9',
     previous: 'M10 3 5 8l5 5',
     next: 'm6 3 5 5-5 5',
-    import: 'M8 10.2V2M4.8 5.2 8 2l3.2 3.2M2.8 13.5h10.4',
     download: 'M8 2v8M4.8 7 8 10.2 11.2 7M2.8 13.5h10.4',
   };
   const themes: [Theme, string][] = [
@@ -52,15 +51,19 @@
   let loaded = $state(false);
   let failure = $state('');
   let full = $state(false);
-  let scan = $state({ running: false, done: 0, total: 0, error: null as ScanError | null, finished: 0 });
+  let scan = $state({
+    running: false,
+    done: 0,
+    total: 0,
+    error: null as ScanError | null,
+    finished: 0,
+    revision: 0,
+  });
   let view = $state<ViewState>({ page: 0, pages: 0, failed: false });
   let theme = $state(storedTheme(localStorage.getItem('theme')));
   let holeSeed = $state(nextSeed(0));
 
-  let importing = $state({ running: false, done: 0, total: 0, copies: 0, failed: [] as string[] });
-
   let search: HTMLInputElement;
-  let picker: HTMLInputElement;
   let list: HTMLDivElement;
   let pages: HTMLDivElement;
   let preview: Preview | undefined = $state.raw();
@@ -141,42 +144,24 @@
   }
 
   let polling: ReturnType<typeof setTimeout> | undefined;
+  let pollId = 0;
+  let mounted = true;
   async function poll(method: 'GET' | 'POST' = 'GET'): Promise<void> {
     clearTimeout(polling);
+    const mine = ++pollId;
     try {
-      const before = scan;
-      scan = await json('/api/scan', { method });
-      const progressed = scan.done !== before.done || scan.finished !== before.finished;
-      if (progressed) await load();
+      const before = scan.revision;
+      const next = await json<typeof scan>('/api/scan', { method });
+      if (mine !== pollId) return;
+      scan = next;
+      if (next.revision !== before || failure === t.noAnswer) await load();
     } catch {
+      if (mine !== pollId) return;
       failure = t.noAnswer;
     }
-    if (scan.running) polling = setTimeout(() => void poll(), 500);
-  }
-
-  async function importFiles(files: File[]): Promise<void> {
-    if (!files.length) return;
-    importing = { running: true, done: 0, total: files.length, copies: 0, failed: [] };
-    for (const file of files) {
-      const response = await fetch(importUrl(file.lastModified), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/pdf', 'X-File-Name': encodeURIComponent(file.name) },
-        body: file,
-      }).catch(() => null);
-      if (!response?.ok) importing.failed.push(file.name);
-      // 201 is a new file, 200 one that was already there.
-      else if (response.status === 200) importing.copies += 1;
-      importing.done += 1;
+    if (mine === pollId && mounted) {
+      polling = setTimeout(() => void poll(), scan.running ? 500 : IDLE_POLL);
     }
-    importing.running = false;
-    await poll('POST');
-  }
-
-  function picked(): void {
-    const files = [...(picker.files ?? [])];
-    // Lets the same file be picked again.
-    picker.value = '';
-    void importFiles(files);
   }
 
   function select(position: number): void {
@@ -224,7 +209,13 @@
     search.focus();
     void load();
     void poll();
-    return () => preview?.destroy();
+    return () => {
+      mounted = false;
+      pollId += 1;
+      clearTimeout(polling);
+      clearTimeout(typing);
+      preview?.destroy();
+    };
   });
 </script>
 
@@ -271,17 +262,6 @@
         <img src="/icon.svg" alt="" />
         PaperHole
       </div>
-      <button
-        class={['round', 'rescan', { running: scan.running }]}
-        type="button"
-        title={t.rescan}
-        aria-label={t.rescan}
-        disabled={scan.running}
-        onclick={() => void poll('POST')}
-      >
-        {#if scan.running}<span role="status">{scan.done} / {scan.total}</span>{/if}
-        <Icon path={icons.rescan} />
-      </button>
     </div>
     {#if scan.error}<p class="note" role="alert">{t.scanErrors[scan.error]}</p>{/if}
     {#if ignored.length}
@@ -316,23 +296,19 @@
       <span><kbd>←→</kbd>{t.keyDocument}</span><span><kbd>↑↓</kbd>{t.keyScroll}</span><span><kbd>/</kbd>{t.keySearch}</span>
     </div>
   </nav>
-  {#if !query}
-    <div class="import">
-      {#if importing.total && !importing.running}
-        <p role="status">
-          {t.imported(importing.total - importing.copies - importing.failed.length)}{importing.copies
-            ? `, ${t.alreadyThere(importing.copies)}`
-            : ''}
-          {#if importing.failed.length}<b>{t.notImported} {importing.failed.join(', ')}</b>{/if}
-        </p>
-      {/if}
-      <button class="button" type="button" disabled={importing.running} onclick={() => picker.click()}>
-        <Icon path={icons.import} />
-        {importing.running ? t.importing(importing.done, importing.total) : t.import}
-      </button>
-    </div>
-  {/if}
-  <input type="file" accept="application/pdf,.pdf" multiple hidden bind:this={picker} onchange={picked} />
+  <div class="rescan-bar">
+    <button
+      class={['button', 'rescan', { running: scan.running }]}
+      type="button"
+      disabled={scan.running}
+      onclick={() => void poll('POST')}
+    >
+      <Icon path={icons.rescan} />
+      <span role="status">
+        {scan.running ? t.scanning(scan.done, scan.total) : t.rescanFolder}
+      </span>
+    </button>
+  </div>
 </div>
 
 <main class={['viewer', { full }]}>

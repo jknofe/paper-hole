@@ -136,10 +136,8 @@ button.hit { width: 100%; text-align: left; font: inherit; color: inherit; curso
   flex: 1; background: color-mix(in srgb, var(--panel) 50%, transparent);
   -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
 }
-.import { margin: 0 0 10px 10px; }
-.import .button { width: 100%; height: 36px; justify-content: center; border-radius: 18px; }
-.import p { margin: 0 18px 8px; color: var(--muted); font-size: 12px; }
-.import b { display: block; max-height: 4.2em; overflow-y: auto; overflow-wrap: anywhere; font-weight: 500; color: var(--text); }
+.rescan-bar { margin: 0 0 10px 10px; }
+.rescan-bar .button { width: 100%; height: 36px; justify-content: center; border-radius: 18px; font-variant-numeric: tabular-nums; }
 .list:focus-visible, .list:focus { outline: none; }
 .thumb { display: block; overflow: hidden; }
 .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
@@ -158,7 +156,6 @@ details[open] > summary .icon { rotate: 90deg; }
 .month > ol { margin-left: 8px; }
 .similar b { max-height: 4.2em; overflow-y: auto; overflow-wrap: anywhere; }
 .keys { margin-top: auto; }
-.rescan.running { width: auto; display: flex; gap: 6px; padding: 0 8px; border-radius: 14px; font-variant-numeric: tabular-nums; }
 .rescan.running .icon { animation: turn 1s linear infinite; }
 @keyframes turn { to { rotate: 360deg; } }
 a.button { color: inherit; text-decoration: none; }
