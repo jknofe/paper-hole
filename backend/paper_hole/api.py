@@ -9,7 +9,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
+from .bundle import MAX_BUNDLE_ITEMS, build_bundle
 from .index import Scanner, connect
 from .search import active_documents, search
 from .tags import add_manual_tag, list_tags, remove_tag
@@ -17,6 +19,10 @@ from .tags import add_manual_tag, list_tags, remove_tag
 
 class TagInput(BaseModel):
     tag: str
+
+
+class BundleInput(BaseModel):
+    ids: list[int]
 
 
 # The file may change on a rescan; its URL then carries a new version.
@@ -108,6 +114,21 @@ def create_app(
             updated = remove_tag(db, doc_id, slug)
         scanner.bump_revision()
         return {"tags": updated}
+
+    @app.post("/api/bundle")
+    def bundle_documents(body: BundleInput) -> FileResponse:
+        ids = list(dict.fromkeys(body.ids))
+        if not ids or len(ids) > MAX_BUNDLE_ITEMS or any(doc_id <= 0 for doc_id in ids):
+            raise HTTPException(400, detail="invalid bundle")
+        files = [pdf_of(doc_id) for doc_id in ids]
+        archive = build_bundle(files)
+        return FileResponse(
+            archive,
+            media_type="application/zip",
+            filename="paper-hole-bundle.zip",
+            headers={"Cache-Control": "no-cache"},
+            background=BackgroundTask(archive.unlink, missing_ok=True),
+        )
 
     @app.get("/api/scan")
     def scan_status() -> dict:

@@ -2,6 +2,13 @@
   import { onMount, tick, untrack } from 'svelte';
   import BlackHole from './lib/BlackHole.svelte';
   import { nextSeed } from './lib/black-hole';
+  import {
+    bundleIds,
+    inBundle,
+    removeFromBundle,
+    toggleBundle,
+    type BundleItem,
+  } from './lib/bundle';
   import Icon from './lib/Icon.svelte';
   import { date, language, monthName, t, type ScanError } from './lib/i18n';
   import {
@@ -44,6 +51,8 @@
     previous: 'M10 3 5 8l5 5',
     next: 'm6 3 5 5-5 5',
     plus: 'M8 3.2v9.6M3.2 8h9.6',
+    check: 'm3.2 8.4 3.1 3.1 6.5-6.8',
+    chevron: 'm4 6 4 4 4-4',
     download: 'M8 2v8M4.8 7 8 10.2 11.2 7M2.8 13.5h10.4',
   };
   const themes: [Theme, string][] = [
@@ -71,6 +80,10 @@
   let tagMenuIndex = $state(0);
   let tagPickerOpen = $state(false);
   let customTag = $state('');
+  let bundle = $state.raw<BundleItem[]>([]);
+  let bundleOpen = $state(false);
+  let bundling = $state(false);
+  let bundleError = $state('');
   let scan = $state({
     running: false,
     done: 0,
@@ -240,6 +253,53 @@
     void loadTags();
   }
 
+  function toggleBundleHit(hit: Hit): void {
+    bundle = toggleBundle(bundle, { id: hit.id, name: hit.name });
+    bundleError = '';
+    if (!bundle.length) bundleOpen = false;
+  }
+
+  function dropFromBundle(id: number): void {
+    bundle = removeFromBundle(bundle, id);
+    bundleError = '';
+    if (!bundle.length) bundleOpen = false;
+  }
+
+  function clearBundle(): void {
+    bundle = [];
+    bundleOpen = false;
+    bundleError = '';
+  }
+
+  async function downloadBundle(): Promise<void> {
+    if (!bundle.length || bundling) return;
+    bundling = true;
+    bundleError = '';
+    try {
+      const response = await fetch('/api/bundle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: bundleIds(bundle) }),
+      });
+      if (!response.ok) throw new Error(`${response.status}`);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'paper-hole-bundle.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      // Safari/WebKit reads blob: download URLs asynchronously after click().
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      bundleError = t.bundleFailed;
+      bundleOpen = true;
+    } finally {
+      bundling = false;
+    }
+  }
+
   function clearSearch(): void {
     query = '';
     searchCursor = 0;
@@ -315,6 +375,11 @@
       tagPickerOpen = false;
       return;
     }
+    if (bundleOpen && event.key === 'Escape') {
+      event.preventDefault();
+      bundleOpen = false;
+      return;
+    }
     if (target instanceof HTMLInputElement && target !== search && target.type !== 'radio') {
       return;
     }
@@ -361,7 +426,7 @@
 <svelte:window onkeydown={keydown} />
 
 {#snippet row(hit: Hit, position: number)}
-  <li>
+  <li class="hit-row">
     <button
       type="button"
       class="hit {matchClass(hit.match)}"
@@ -398,6 +463,16 @@
         {#if hit.state !== 'ok'}<span class="state">{t.states[hit.state]}</span>{/if}
       </span>
       {#if hit.match !== null}<span class="match">{hit.match}%</span>{/if}
+    </button>
+    <button
+      type="button"
+      class={['bundle-toggle', { active: inBundle(bundle, hit.id) }]}
+      title={inBundle(bundle, hit.id) ? t.removeFromBundle : t.addToBundle}
+      aria-label={inBundle(bundle, hit.id) ? t.removeFromBundle : t.addToBundle}
+      aria-pressed={inBundle(bundle, hit.id)}
+      onclick={() => toggleBundleHit(hit)}
+    >
+      <Icon path={inBundle(bundle, hit.id) ? icons.check : icons.plus} />
     </button>
   </li>
 {/snippet}
@@ -525,6 +600,57 @@
         {/if}
       </div>
       <div class="tools">
+        {#if bundle.length}
+          <div class="bundle-wrap">
+            <div class="bundle-group">
+              <button
+                class="button bundle-dl"
+                type="button"
+                disabled={bundling}
+                onclick={() => void downloadBundle()}
+              >
+                <Icon path={icons.download} />
+                {bundling ? t.bundleDownloading : t.bundleDownload(bundle.length)}
+              </button>
+              <button
+                class="button bundle-caret"
+                type="button"
+                title={t.bundleShow}
+                aria-label={t.bundleShow}
+                aria-expanded={bundleOpen}
+                onclick={() => {
+                  bundleOpen = !bundleOpen;
+                  if (bundleOpen) tagPickerOpen = false;
+                }}
+              >
+                <Icon path={icons.chevron} />
+              </button>
+            </div>
+            {#if bundleOpen}
+              <div class="bundle-popover">
+                {#if bundleError}<p class="note" role="alert">{bundleError}</p>{/if}
+                <ul class="bundle-list">
+                  {#each bundle as item (item.id)}
+                    <li>
+                      <span class="bundle-name">{title(item.name)}</span>
+                      <button
+                        type="button"
+                        class="bundle-x"
+                        aria-label={t.removeFromBundle}
+                        onclick={() => dropFromBundle(item.id)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+                <button type="button" class="bundle-clear" onclick={clearBundle}>
+                  {t.bundleClear}
+                </button>
+              </div>
+            {/if}
+          </div>
+        {/if}
         <fieldset class="theme" aria-label={t.appearance}>
           {#each themes as [value, path] (value)}
             <label title={t.themes[value]}>
@@ -551,6 +677,16 @@
             </button>
           </span>
           {#if view.pages}<span>{t.page(view.page, view.pages)}</span>{/if}
+          <button
+            type="button"
+            class={['round', 'bundle-toggle', { active: inBundle(bundle, current.id) }]}
+            title={inBundle(bundle, current.id) ? t.removeFromBundle : t.addToBundle}
+            aria-label={inBundle(bundle, current.id) ? t.removeFromBundle : t.addToBundle}
+            aria-pressed={inBundle(bundle, current.id)}
+            onclick={() => toggleBundleHit(current)}
+          >
+            <Icon path={inBundle(bundle, current.id) ? icons.check : icons.plus} />
+          </button>
           <a class="button" href="{fileUrl(current)}&download=1" download>
             <Icon path={icons.download} />{t.download}
           </a>
@@ -584,7 +720,10 @@
             aria-expanded={tagPickerOpen}
             onclick={() => {
               tagPickerOpen = !tagPickerOpen;
-              if (tagPickerOpen) tagMenuDismissed = true;
+              if (tagPickerOpen) {
+                tagMenuDismissed = true;
+                bundleOpen = false;
+              }
             }}
           >
             <Icon path={icons.plus} />
