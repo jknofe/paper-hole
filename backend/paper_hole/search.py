@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from .fuzzy import candidate_pieces, pattern_masks, percentage, typo_limit, typos_in
-from .text import fts_quote, has_whole_word, query_words
+from .tags import document_tags_map, resolve_tag
+from .text import fts_quote, has_whole_word, parse_query
 
 
 @dataclass
@@ -82,7 +83,12 @@ def _highlights(terms: set[str]) -> list[str]:
 
 
 def _result(
-    row: sqlite3.Row, match: int | None, similar: bool, page: int, highlight: list[str]
+    row: sqlite3.Row,
+    match: int | None,
+    similar: bool,
+    page: int,
+    highlight: list[str],
+    tags: list[str],
 ) -> dict:
     return {
         "id": row["id"],
@@ -94,10 +100,11 @@ def _result(
         "similar": similar,
         "page": page,
         "highlight": highlight,
+        "tags": tags,
     }
 
 
-def _documents(db: sqlite3.Connection) -> dict[int, sqlite3.Row]:
+def active_documents(db: sqlite3.Connection) -> dict[int, sqlite3.Row]:
     """Every document once: of files with the same bytes, the oldest, shortest path."""
     unique: dict[str, sqlite3.Row] = {}
     for row in db.execute("SELECT * FROM documents ORDER BY mtime_ns, length(path), path"):
@@ -106,16 +113,36 @@ def _documents(db: sqlite3.Connection) -> dict[int, sqlite3.Row]:
 
 
 def search(db: sqlite3.Connection, query: str) -> dict:
-    words, ignored = query_words(query)
-    documents = _documents(db)
+    tag_tokens, words, ignored, text_query = parse_query(query)
+    filter_tags: list[str] = []
+    for token in tag_tokens:
+        resolved = resolve_tag(db, token)
+        if resolved is None:
+            return {"results": [], "ignored": ignored, "similar": [], "tags": []}
+        if resolved not in filter_tags:
+            filter_tags.append(resolved)
+
+    documents = active_documents(db)
+    tags_by_doc = document_tags_map(db, set(documents))
+    if filter_tags:
+        required = set(filter_tags)
+        documents = {
+            doc_id: row
+            for doc_id, row in documents.items()
+            if required.issubset(tags_by_doc.get(doc_id, ()))
+        }
+
     if not words:
         newest = sorted(documents.values(), key=lambda row: (-row["mtime_ns"], row["path"]))
-        results = [_result(row, None, False, 1, []) for row in newest]
-        return {"results": results, "ignored": ignored, "similar": []}
+        results = [
+            _result(row, None, False, 1, [], tags_by_doc.get(row["id"], [])) for row in newest
+        ]
+        return {"results": results, "ignored": ignored, "similar": [], "tags": filter_tags}
 
     # Ignored words were not looked for, so their share of the typed characters is
-    # missing from every match. Rounded down: only a complete match shows 100.
-    typed = len(" ".join(query.split()))
+    # missing from every match. /<tag> filter tokens do not count as typed words.
+    # Rounded down: only a complete match shows 100.
+    typed = len(text_query)
     searched = typed - sum(map(len, ignored))
 
     per_word = []
@@ -138,7 +165,19 @@ def search(db: sqlite3.Connection, query: str) -> dict:
         # Newest first; matches with typos follow the exact ones.
         order = (score < 95, -row["mtime_ns"], row["path"])
         match = score * searched // typed
-        ranked.append((order, _result(row, match, score < 95, best, _highlights(terms))))
+        ranked.append(
+            (
+                order,
+                _result(
+                    row,
+                    match,
+                    score < 95,
+                    best,
+                    _highlights(terms),
+                    tags_by_doc.get(row["id"], []),
+                ),
+            )
+        )
         for hit in hits:
             if hit.score < 95:
                 for term in hit.terms:
@@ -147,4 +186,5 @@ def search(db: sqlite3.Connection, query: str) -> dict:
         "results": [result for _, result in sorted(ranked, key=lambda item: item[0])],
         "ignored": ignored,
         "similar": sorted(similar, key=lambda term: (-similar[term], term)),
+        "tags": filter_tags,
     }

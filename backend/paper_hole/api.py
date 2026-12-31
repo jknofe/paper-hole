@@ -8,9 +8,16 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from .index import Scanner, connect
-from .search import search
+from .search import active_documents, search
+from .tags import add_manual_tag, list_tags, remove_tag
+
+
+class TagInput(BaseModel):
+    tag: str
+
 
 # The file may change on a rescan; its URL then carries a new version.
 CACHED = {"Cache-Control": "private, max-age=31536000, immutable"}
@@ -71,6 +78,36 @@ def create_app(
         if not image.is_file():
             raise HTTPException(404)
         return FileResponse(image, media_type="image/jpeg", headers=CACHED)
+
+    @app.get("/api/tags")
+    def tags() -> dict:
+        with connect(scanner.database) as db:
+            return {"tags": list_tags(db, set(active_documents(db)))}
+
+    def ensure_doc(doc_id: int) -> None:
+        with connect(scanner.database) as db:
+            row = db.execute("SELECT 1 FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if not row:
+            raise HTTPException(404)
+
+    @app.post("/api/documents/{doc_id}/tags")
+    def add_doc_tag(doc_id: int, body: TagInput) -> dict:
+        ensure_doc(doc_id)
+        try:
+            with connect(scanner.database) as db:
+                updated = add_manual_tag(db, doc_id, body.tag)
+        except ValueError:
+            raise HTTPException(400, detail="invalid tag") from None
+        scanner.bump_revision()
+        return {"tags": updated}
+
+    @app.delete("/api/documents/{doc_id}/tags/{slug}")
+    def delete_doc_tag(doc_id: int, slug: str) -> dict:
+        ensure_doc(doc_id)
+        with connect(scanner.database) as db:
+            updated = remove_tag(db, doc_id, slug)
+        scanner.bump_revision()
+        return {"tags": updated}
 
     @app.get("/api/scan")
     def scan_status() -> dict:

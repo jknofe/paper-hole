@@ -23,6 +23,17 @@
     type Theme,
   } from './lib/logic';
   import { Preview, type ViewState } from './lib/pdf';
+  import {
+    activeSlashToken,
+    applySlashTag,
+    extractQueryTags,
+    matchingTags,
+    tagColorClass,
+    tagLabel,
+    tagLabelBySlug,
+    toggleTagInQuery,
+    type TagInfo,
+  } from './lib/tags';
 
   const TYPING_PAUSE = 150;
   const IDLE_POLL = 15_000;
@@ -32,6 +43,7 @@
     rescan: 'M13.5 8a5.5 5.5 0 1 1-1.7-4M13.6 1.8v2.9h-2.9',
     previous: 'M10 3 5 8l5 5',
     next: 'm6 3 5 5-5 5',
+    plus: 'M8 3.2v9.6M3.2 8h9.6',
     download: 'M8 2v8M4.8 7 8 10.2 11.2 7M2.8 13.5h10.4',
   };
   const themes: [Theme, string][] = [
@@ -47,10 +59,18 @@
   let hits = $state.raw<Hit[]>([]);
   let ignored = $state.raw<string[]>([]);
   let similarWords = $state.raw<string[]>([]);
+  let activeTags = $state.raw<string[]>([]);
+  let allTags = $state.raw<TagInfo[]>([]);
   let index = $state(0);
   let loaded = $state(false);
   let failure = $state('');
   let full = $state(false);
+  let searchFocused = $state(false);
+  let searchCursor = $state(0);
+  let tagMenuDismissed = $state(false);
+  let tagMenuIndex = $state(0);
+  let tagPickerOpen = $state(false);
+  let customTag = $state('');
   let scan = $state({
     running: false,
     done: 0,
@@ -71,8 +91,18 @@
   const current = $derived<Hit | null>(hits[index] ?? null);
   const showSpace = $derived(!current && !failure);
   const parts = $derived(splitSimilar(hits));
-  // Without a search there is no percentage: the list is a tree by date.
-  const years = $derived(hits[0]?.match === null ? byDate(hits) : []);
+  // Without a search or tag filter there is no percentage: the list is a tree by date.
+  const isTree = $derived(activeTags.length === 0 && hits[0]?.match === null);
+  const years = $derived(isTree ? byDate(hits) : []);
+  const slashToken = $derived(searchFocused ? activeSlashToken(query, searchCursor) : null);
+  const usedInQuery = $derived(extractQueryTags(query, slashToken));
+  const tagSuggestions = $derived(
+    slashToken && !tagMenuDismissed ? matchingTags(allTags, slashToken.prefix, language, usedInQuery) : [],
+  );
+  const tagMenuOpen = $derived(tagSuggestions.length > 0);
+  const availableToAdd = $derived(
+    current ? allTags.filter((tag) => !current.tags.includes(tag.slug)) : [],
+  );
   /** Which years and months of the tree are open, by key. */
   const open = $state<Record<string, boolean>>({});
 
@@ -86,6 +116,8 @@
     const ahead = neighbours(hits, index);
     const shown = preview;
     untrack(() => void shown?.show(hit, ahead));
+    tagPickerOpen = false;
+    customTag = '';
     if (hit) for (const key of dateKeys(hit)) open[key] = true;
     void tick().then(() =>
       list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' }),
@@ -109,15 +141,26 @@
   /** The search whose results are listed; a refresh of it keeps the open document. */
   let listed: string | null = null;
 
+  async function loadTags(): Promise<void> {
+    try {
+      const answer = await json<{ tags: TagInfo[] }>('/api/tags');
+      allTags = answer.tags;
+    } catch {
+      // Tag suggestions are optional if the server is momentarily unavailable.
+    }
+  }
+
   async function load(): Promise<void> {
     const asked = query;
     try {
       const answer = await fetchResults(asked);
       if (!answer) return;
-      const ordered = answer.results[0]?.match === null ? treeOrder(answer.results) : answer.results;
-      index = selectIndex(ordered, asked === listed ? (current?.id ?? null) : null);
+      const tree = answer.tags.length === 0 && answer.results[0]?.match === null;
+      const ordered = tree ? treeOrder(answer.results) : answer.results;
+      index = selectIndex(ordered, asked === listed ? (current?.id ?? null) : null, !tree);
       listed = asked;
       hits = ordered;
+      activeTags = answer.tags;
       // The full window has no way out without a document.
       if (!ordered[index]) full = false;
       ignored = answer.ignored;
@@ -131,13 +174,76 @@
   }
 
   let typing: ReturnType<typeof setTimeout> | undefined;
+  function syncCursor(): void {
+    searchCursor = search?.selectionStart ?? query.length;
+  }
+
   function typed(): void {
+    syncCursor();
+    tagMenuDismissed = false;
+    tagMenuIndex = 0;
     clearTimeout(typing);
     typing = setTimeout(() => void load(), TYPING_PAUSE);
   }
 
+  function chooseSuggestedTag(tag: TagInfo): void {
+    if (!slashToken) return;
+    const next = applySlashTag(query, slashToken, tag.slug);
+    query = next.value;
+    searchCursor = next.cursor;
+    tagMenuDismissed = true;
+    tagMenuIndex = 0;
+    clearTimeout(typing);
+    void load();
+    void tick().then(() => {
+      search.focus();
+      search.setSelectionRange(next.cursor, next.cursor);
+    });
+  }
+
+  function toggleTagFilter(slug: string): void {
+    query = toggleTagInQuery(query, slug);
+    searchCursor = query.length;
+    tagMenuDismissed = true;
+    clearTimeout(typing);
+    void load();
+  }
+
+  function applyDocTags(docId: number, tags: string[]): void {
+    hits = hits.map((hit) => (hit.id === docId ? { ...hit, tags } : hit));
+  }
+
+  async function addDocTag(docId: number, raw: string): Promise<void> {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const response = await fetch(`/api/documents/${docId}/tags`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tag: trimmed }),
+    }).catch(() => null);
+    if (!response?.ok) return;
+    const answer = (await response.json()) as { tags: string[] };
+    applyDocTags(docId, answer.tags);
+    customTag = '';
+    tagPickerOpen = false;
+    void loadTags();
+  }
+
+  async function removeDocTag(docId: number, slug: string): Promise<void> {
+    const response = await fetch(
+      `/api/documents/${docId}/tags/${encodeURIComponent(slug)}`,
+      { method: 'DELETE' },
+    ).catch(() => null);
+    if (!response?.ok) return;
+    const answer = (await response.json()) as { tags: string[] };
+    applyDocTags(docId, answer.tags);
+    void loadTags();
+  }
+
   function clearSearch(): void {
     query = '';
+    searchCursor = 0;
+    tagMenuDismissed = true;
     search.focus();
     typed();
   }
@@ -153,7 +259,10 @@
       const next = await json<typeof scan>('/api/scan', { method });
       if (mine !== pollId) return;
       scan = next;
-      if (next.revision !== before || failure === t.noAnswer) await load();
+      if (next.revision !== before || failure === t.noAnswer) {
+        await load();
+        void loadTags();
+      }
     } catch {
       if (mine !== pollId) return;
       failure = t.noAnswer;
@@ -179,6 +288,36 @@
 
   function keydown(event: KeyboardEvent): void {
     const target = event.target;
+    if (target === search && tagMenuOpen) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        tagMenuIndex = (tagMenuIndex + 1) % tagSuggestions.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        tagMenuIndex = (tagMenuIndex - 1 + tagSuggestions.length) % tagSuggestions.length;
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        chooseSuggestedTag(tagSuggestions[Math.min(tagMenuIndex, tagSuggestions.length - 1)]);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        tagMenuDismissed = true;
+        return;
+      }
+    }
+    if (tagPickerOpen && event.key === 'Escape') {
+      event.preventDefault();
+      tagPickerOpen = false;
+      return;
+    }
+    if (target instanceof HTMLInputElement && target !== search && target.type !== 'radio') {
+      return;
+    }
     const action = keyAction(event, {
       target:
         target === search
@@ -207,6 +346,7 @@
     preview = new Preview(pages, (state) => Object.assign(view, state));
     search.focus();
     void load();
+    void loadTags();
     void poll();
     return () => {
       mounted = false;
@@ -243,6 +383,18 @@
       <span class="info">
         <span class="title">{title(hit.name)}</span>
         <span class="date">{date(hit.modified)}</span>
+        {#if hit.tags.length}
+          <span class="hit-tags">
+            {#each hit.tags.slice(0, 3) as slug (slug)}
+              <span class="tag-pill {tagColorClass(slug, allTags)}">
+                {tagLabelBySlug(slug, allTags, language)}
+              </span>
+            {/each}
+            {#if hit.tags.length > 3}
+              <span class="tag-pill t-slate">+{hit.tags.length - 3}</span>
+            {/if}
+          </span>
+        {/if}
         {#if hit.state !== 'ok'}<span class="state">{t.states[hit.state]}</span>{/if}
       </span>
       {#if hit.match !== null}<span class="match">{hit.match}%</span>{/if}
@@ -317,19 +469,59 @@
         <Icon path={icons.search} />
         <input
           type="text"
+          role="combobox"
           aria-label={t.search}
+          aria-autocomplete="list"
+          aria-expanded={tagMenuOpen}
+          aria-controls="tag-suggestions"
           spellcheck="false"
           autocomplete="off"
           maxlength="200"
           bind:this={search}
           bind:value={query}
           oninput={typed}
+          onfocus={() => {
+            searchFocused = true;
+            syncCursor();
+          }}
+          onblur={() => {
+            searchFocused = false;
+          }}
+          onclick={syncCursor}
+          onkeyup={(event) => {
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
+              syncCursor();
+            }
+          }}
         />
         <span class="found" role="status">{loaded ? t.found(hits.length) : ''}</span>
         {#if query}
           <button class="round" type="button" aria-label={t.clear} onclick={clearSearch}>
             <Icon path={icons.clear} />
           </button>
+        {/if}
+        {#if tagMenuOpen}
+          <ul id="tag-suggestions" class="tag-menu" role="listbox" aria-label={t.tagSuggestions}>
+            {#each tagSuggestions as tag, i (tag.slug)}
+              <li role="option" aria-selected={i === tagMenuIndex}>
+                <button
+                  type="button"
+                  class={['tag-option', { active: i === tagMenuIndex }]}
+                  onmousedown={(event) => {
+                    event.preventDefault();
+                    chooseSuggestedTag(tag);
+                  }}
+                >
+                  <span class="tag-dot {tagColorClass(tag.slug, allTags)}"></span>
+                  <span class="tag-slug">/{tag.slug}</span>
+                  {#if tagLabel(tag, language).toLowerCase() !== tag.slug}
+                    <span class="tag-desc">{tagLabel(tag, language)}</span>
+                  {/if}
+                  <span class="tag-count">{tag.count}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
         {/if}
       </div>
       <div class="tools">
@@ -364,6 +556,73 @@
           </a>
           {#if full}
             <button class="button" type="button" onclick={() => (full = false)}>{t.back}</button>
+          {/if}
+        </div>
+      </div>
+      <div class="tag-bar" aria-label={t.tags}>
+        {#each current.tags as slug (slug)}
+          <span class="tag-chip {tagColorClass(slug, allTags)}">
+            <button type="button" class="tag-chip-label" onclick={() => toggleTagFilter(slug)}>
+              {tagLabelBySlug(slug, allTags, language)}
+            </button>
+            <button
+              type="button"
+              class="tag-chip-x"
+              aria-label={t.removeTag(tagLabelBySlug(slug, allTags, language))}
+              onclick={() => void removeDocTag(current.id, slug)}
+            >
+              ×
+            </button>
+          </span>
+        {/each}
+        <div class="tag-add-wrap">
+          <button
+            type="button"
+            class="tag-add"
+            title={t.addTag}
+            aria-label={t.addTag}
+            aria-expanded={tagPickerOpen}
+            onclick={() => {
+              tagPickerOpen = !tagPickerOpen;
+              if (tagPickerOpen) tagMenuDismissed = true;
+            }}
+          >
+            <Icon path={icons.plus} />
+          </button>
+          {#if tagPickerOpen}
+            <div class="tag-popover">
+              <form
+                onsubmit={(event) => {
+                  event.preventDefault();
+                  void addDocTag(current.id, customTag);
+                }}
+              >
+                <input
+                  type="text"
+                  placeholder={t.newTagPlaceholder}
+                  aria-label={t.newTagPlaceholder}
+                  maxlength="40"
+                  bind:value={customTag}
+                />
+              </form>
+              {#if availableToAdd.length}
+                <div class="tag-popover-list">
+                  {#each availableToAdd as tag (tag.slug)}
+                    <button
+                      type="button"
+                      class="tag-option"
+                      onclick={() => void addDocTag(current.id, tag.slug)}
+                    >
+                      <span class="tag-dot {tagColorClass(tag.slug, allTags)}"></span>
+                      <span class="tag-slug">{tagLabel(tag, language)}</span>
+                      <span class="tag-count">{tag.count}</span>
+                    </button>
+                  {/each}
+                </div>
+              {:else if !current.tags.length}
+                <p class="note">{t.noTags}</p>
+              {/if}
+            </div>
           {/if}
         </div>
       </div>

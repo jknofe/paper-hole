@@ -53,6 +53,7 @@ describe('result list', () => {
   it('opens nothing without a search, until a document is chosen', () => {
     const tree = [1, 2].map((id) => ({ id, match: null }) as Hit);
     expect(selectIndex(tree, null)).toBe(-1);
+    expect(selectIndex(tree, null, true)).toBe(0);
     expect(selectIndex(tree, 2)).toBe(1);
     expect(step(-1, 1, 2)).toBe(0);
     expect(step(-1, -1, 2)).toBe(0);

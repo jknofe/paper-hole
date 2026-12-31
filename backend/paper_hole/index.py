@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from .tags import MAX_PAGES, RULES_VERSION, apply_auto_tags, classify, seed_builtin_tags
 from .text import WORD, clean
 
 log = logging.getLogger("uvicorn.error")
@@ -26,8 +27,23 @@ CREATE TABLE IF NOT EXISTS documents (
     size INTEGER NOT NULL,
     mtime_ns INTEGER NOT NULL,
     state TEXT NOT NULL,
-    hash TEXT
+    hash TEXT,
+    tags_version INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS tags (
+    slug TEXT PRIMARY KEY,
+    label_de TEXT NOT NULL,
+    label_en TEXT NOT NULL,
+    color TEXT NOT NULL,
+    builtin INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS document_tags (
+    doc_id INTEGER NOT NULL,
+    tag TEXT NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (doc_id, tag)
+);
+CREATE INDEX IF NOT EXISTS document_tags_tag ON document_tags (tag);
 CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5(
     text, doc_id UNINDEXED, page UNINDEXED, tokenize = 'trigram remove_diacritics 1'
 );
@@ -58,9 +74,13 @@ def create(database: Path) -> None:
     database.parent.mkdir(parents=True, exist_ok=True)
     with connect(database) as db:
         db.executescript(SCHEMA)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(documents)")}
         # An index from before the hashes; the next scan fills them in.
-        if "hash" not in {row["name"] for row in db.execute("PRAGMA table_info(documents)")}:
+        if "hash" not in columns:
             db.execute("ALTER TABLE documents ADD COLUMN hash TEXT")
+        if "tags_version" not in columns:
+            db.execute("ALTER TABLE documents ADD COLUMN tags_version INTEGER NOT NULL DEFAULT 0")
+        seed_builtin_tags(db)
 
 
 def _clear_text(db: sqlite3.Connection, doc_id: int) -> None:
@@ -107,11 +127,13 @@ def store(
             "SELECT id, ?, ? FROM words WHERE word = ?",
             [(doc_id, number, word) for (word,) in words],
         )
+    apply_auto_tags(db, doc_id, classify(path, texts))
     return doc_id
 
 
 def remove(db: sqlite3.Connection, doc_id: int) -> None:
     _clear_text(db, doc_id)
+    db.execute("DELETE FROM document_tags WHERE doc_id = ?", (doc_id,))
     db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
 
 
@@ -201,6 +223,10 @@ class Scanner:
     def status(self) -> dict:
         with self._lock:
             return dict(self._status)
+
+    def bump_revision(self) -> None:
+        with self._lock:
+            self._status["revision"] += 1
 
     def start(self) -> None:
         """Scan in the background; during a scan, once more after it."""
@@ -296,6 +322,22 @@ class Scanner:
                     self._status["revision"] += 1
         with connect(self.database) as db:
             db.execute("DELETE FROM words WHERE id NOT IN (SELECT word_id FROM postings)")
+            outdated = db.execute(
+                "SELECT id, path FROM documents WHERE tags_version < ?",
+                (RULES_VERSION,),
+            ).fetchall()
+            retagged = 0
+            for row in outdated:
+                first = row["id"] * PAGES_PER_DOC
+                page_rows = db.execute(
+                    "SELECT text FROM pages WHERE rowid BETWEEN ? AND ? ORDER BY rowid LIMIT ?",
+                    (first, first + PAGES_PER_DOC - 1, MAX_PAGES),
+                ).fetchall()
+                texts = [page["text"] for page in page_rows]
+                if apply_auto_tags(db, row["id"], classify(row["path"], texts)):
+                    retagged += 1
+        if retagged:
+            self.bump_revision()
 
     def _index(self, path: str, stat: os.stat_result) -> None:
         pdf = self.root / path

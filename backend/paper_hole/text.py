@@ -25,6 +25,26 @@ def clean(page: str) -> str:
     return fold(page)
 
 
+def parse_query(query: str) -> tuple[list[str], list[str], list[str], str]:
+    """Split a query into (tag tokens, searched words, ignored short words, text query)."""
+    tags: list[str] = []
+    words: list[str] = []
+    ignored: list[str] = []
+    text_tokens: list[str] = []
+    for token in _CONTROL.sub(" ", query).split():
+        if token.startswith("/"):
+            if len(token) > 1:
+                tags.append(token[1:])
+            continue
+        text_tokens.append(token)
+        word = _EDGES.sub("", fold(token))
+        if len(word) < MIN_WORD:
+            ignored.append(token)
+        elif word not in words:
+            words.append(word)
+    return tags, words, ignored, " ".join(text_tokens)
+
+
 def query_words(query: str) -> tuple[list[str], list[str]]:
     """Split a query into (searched words, ignored words that are too short)."""
     words: list[str] = []

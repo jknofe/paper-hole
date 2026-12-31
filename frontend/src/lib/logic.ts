@@ -10,12 +10,14 @@ export interface Hit {
   similar: boolean;
   page: number;
   highlight: string[];
+  tags: string[];
 }
 
 export interface Results {
   results: Hit[];
   ignored: string[];
   similar: string[];
+  tags: string[];
 }
 
 export type Theme = 'light' | 'system' | 'dark';
@@ -64,9 +66,13 @@ export function keyAction(
  * The first result opens by itself; a refresh keeps the open document. Without a
  * search nothing opens: -1.
  */
-export function selectIndex(hits: Hit[], keep: number | null): number {
+export function selectIndex(
+  hits: Hit[],
+  keep: number | null,
+  autoSelect = hits[0]?.match !== null,
+): number {
   const kept = hits.findIndex((hit) => hit.id === keep);
-  return kept < 0 && hits[0]?.match !== null ? 0 : kept;
+  return kept < 0 && autoSelect ? 0 : kept;
 }
 
 export function step(index: number, by: number, length: number): number {
