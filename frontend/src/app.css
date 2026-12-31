@@ -287,18 +287,31 @@ a.button { color: inherit; text-decoration: none; }
 }
 .empty { position: absolute; inset: 45% 20px auto; margin: 0; text-align: center; color: var(--muted); font-size: 15px; }
 /* Without an open document: live seeded black hole, dark in both themes. The
-   hole is centered in the preview pane (shifted right by half the 300px sidebar). */
+   hole is centered in the preview pane (shifted right by half the 300px sidebar).
+   UI panels respect Light / System / Dark; only captions over space stay light. */
 .space-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: #020206; }
 .space-svg { position: absolute; top: 0; left: 0; width: calc(100vw + 300px); height: 100dvh; display: block; overflow: visible; shape-rendering: geometricPrecision; pointer-events: none; }
 .space-svg #event-horizon { pointer-events: fill; }
 .left, .viewer { position: relative; z-index: 1; }
 body:has(.space-bg) .viewer, body:has(.space-bg) .pages, body:has(.space-bg) .empty { pointer-events: none; }
-body:has(.space-bg) { background: #020206; }
-body:has(.space-bg) .viewer, body:has(.space-bg) .left { color-scheme: dark; color: var(--text); }
-/* Keeps the list readable where white documents pass behind it. */
-body:has(.space-bg) .results { text-shadow: 0 0 2px #020206, 0 0 4px #020206, 0 0 8px #020206; }
+body:has(.space-bg) {
+  background: #020206;
+  --space-panel: light-dark(
+    color-mix(in srgb, #f9fafb 80%, transparent),
+    color-mix(in srgb, #1c1c1f 50%, transparent)
+  );
+  --space-halo: light-dark(transparent, #020206);
+  --space-toggle: light-dark(color-mix(in srgb, #f9fafb 82%, transparent), #ffffff14);
+}
+/* Keeps the list readable where white documents pass behind it in dark mode,
+   with crisp frosted light contrast in light mode. */
+body:has(.space-bg) .left .results {
+  background: var(--space-panel);
+  text-shadow: 0 0 2px var(--space-halo), 0 0 4px var(--space-halo), 0 0 8px var(--space-halo);
+}
+body:has(.space-bg) .theme { background: var(--space-toggle); }
 body:has(.space-bg) .viewer .glass::before { display: none; }
-body:has(.space-bg) .empty { color: var(--text); text-shadow: 0 1px 12px #020206, 0 0 6px #020206; }
+body:has(.space-bg) .empty { color: #f2f2f4; text-shadow: 0 1px 12px #020206, 0 0 6px #020206; }
 .eaten { inset: auto 20px 5vh; font-size: 15px; font-weight: 600; opacity: .5; }
 .away { display: none !important; }
 body:has(.viewer.full) { grid-template-columns: minmax(0, 1fr); }
