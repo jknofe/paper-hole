@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
+  import BlackHole from './lib/BlackHole.svelte';
+  import { nextSeed, shouldReseed } from './lib/black-hole';
   import Icon from './lib/Icon.svelte';
   import { date, language, monthName, t, type ScanError } from './lib/i18n';
   import {
@@ -53,6 +55,7 @@
   let scan = $state({ running: false, done: 0, total: 0, error: null as ScanError | null, finished: 0 });
   let view = $state<ViewState>({ page: 0, pages: 0, failed: false });
   let theme = $state(storedTheme(localStorage.getItem('theme')));
+  let holeSeed = $state(nextSeed(0));
 
   let importing = $state({ running: false, done: 0, total: 0, copies: 0, failed: [] as string[] });
 
@@ -63,6 +66,7 @@
   let preview: Preview | undefined = $state.raw();
 
   const current = $derived<Hit | null>(hits[index] ?? null);
+  const showSpace = $derived(!current && !failure);
   const parts = $derived(splitSimilar(hits));
   // Without a search there is no percentage: the list is a tree by date.
   const years = $derived(hits[0]?.match === null ? byDate(hits) : []);
@@ -107,6 +111,7 @@
     try {
       const answer = await fetchResults(asked);
       if (!answer) return;
+      if (shouldReseed(listed, asked)) holeSeed = nextSeed(holeSeed);
       const ordered = answer.results[0]?.match === null ? treeOrder(answer.results) : answer.results;
       index = selectIndex(ordered, asked === listed ? (current?.id ?? null) : null);
       listed = asked;
@@ -254,6 +259,10 @@
     </button>
   </li>
 {/snippet}
+
+{#if showSpace}
+  <BlackHole seed={holeSeed} />
+{/if}
 
 <div class={['left', { away: full }]}>
   <nav class="results" aria-label={t.results}>
