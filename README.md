@@ -1,8 +1,18 @@
 ![PaperHole](docs/banner.svg)
 
-Search and preview the PDFs in a folder on your Mac. Proof of concept: one
-Docker container reads the folder read-only, indexes the text the PDFs already
-contain (no OCR) and serves a page at <http://localhost:8080>.
+Tired of all the important and unimportant PDFs dumped across your disk? Wish a
+black hole could just suck them in and get rid of the chaos? Try PaperHole, and
+put the black hole's jets to work.
+
+PaperHole lets you throw everything behind the event horizon, and its search
+pulls your documents right back out. Filter with tags (`/tag`), search by
+keyword (even with typos), preview PDFs in the browser, and bundle multiple
+documents into one ZIP archive. Don't worry about the mess on disk: let search
+bring back whatever PaperHole has swallowed.
+
+One self-hosted Docker container reads your PDF folder read-only, indexes the
+text the files already contain (no OCR), and serves the page at
+<http://localhost:8080>.
 
 ## Start and stop
 
