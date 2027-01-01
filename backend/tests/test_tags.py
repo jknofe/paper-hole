@@ -7,7 +7,8 @@ from paper_hole import index
 from paper_hole.api import create_app
 from paper_hole.index import connect, create, store
 from paper_hole.search import search
-from paper_hole.tags import classify, list_tags
+from paper_hole.tags import BUILTIN_RULES, RULES_VERSION, _compile, classify, list_tags
+from paper_hole.text import fold
 
 
 @pytest.fixture
@@ -71,6 +72,137 @@ def test_false_positive_guards_and_multi_tag():
         "doc.pdf", ["Steuerbescheid Finanzamt Aktenzeichen 55 Rechtsbehelfsbelehrung"]
     )
     assert "mahnung" in classify("mahnung_2025.pdf", ["kurzer text"])
+
+
+def test_commercial_footer_and_boilerplate_do_not_misclassify():
+    # German commercial footer must not trigger behorde, steuer, or bank.
+    footer = (
+        "Handelsregister: Amtsgericht Musterstadt HRB 12345 Geschäftsführer "
+        "Steuernummer 123/456/7890 Finanzamt Musterstadt "
+        "Bank: Deutsche Bank · Sparkasse · Commerzbank IBAN DE00"
+    )
+    assert classify("letter.pdf", [footer]) == set()
+
+    # Travel/hotel booking confirmation with commercial footer and boilerplate.
+    travel = (
+        f"Buchungsbestätigung Hotel Beispiel {footer} "
+        "Gesamtbetrag 199 EUR Tarif Internet Festnetz Mobilfunk "
+        "AGB Widerrufsbelehrung Widerrufsrecht Widerspruch Antrag "
+        "Stadt Gemeinde Kundennummer SEPA-Lastschrift"
+    )
+    assert classify("booking.pdf", [travel]) == set()
+
+    # Ordinary vendor invoice keeps rechnung only, without footer false positives.
+    invoice = (
+        "Rechnungsnummer 99 Rechnungsdatum 01.01.2026 Gesamtbetrag 49 EUR "
+        "Steuernummer 12/345/67890 Finanzamt Beispiel Amtsgericht HRB 999 "
+        "Deutsche Bank SEPA-Lastschrift AGB Widerrufsbelehrung"
+    )
+    assert classify("vendor.pdf", [invoice]) == {"rechnung"}
+
+    # Employer social-security notice mentioning health insurer stays gehalt only.
+    payroll = (
+        "Meldebescheinigung zur Sozialversicherung Techniker Krankenkasse "
+        "Versicherungsnummer 123456789"
+    )
+    assert classify("notice.pdf", [payroll]) == {"gehalt"}
+
+    # Insurance policy mentioning collection/direct debit stays versicherung only.
+    policy = "Versicherungsschein 123 Inkasso SEPA-Lastschrift"
+    assert classify("policy.pdf", [policy]) == {"versicherung"}
+
+    # Tightened rules still match genuine documents.
+    assert "behorde" in classify("doc.pdf", ["Einwohnermeldeamt Meldebestätigung"])
+    assert "behorde" in classify("doc.pdf", ["Finanzamt Bescheid Aktenzeichen 42"])
+    assert "bank" in classify("doc.pdf", ["ING-DiBa Depot ISIN DE0001234567"])
+    assert "energie" in classify("doc.pdf", ["Telekom DSL Glasfaser"])
+    assert "versicherung" in classify("doc.pdf", ["Allianz Versicherung"])
+    assert "beleg" in classify("doc.pdf", ["Amazon Bestellung"])
+    assert "krankenkasse" in classify("doc.pdf", ["AOK Krankenkasse"])
+    assert "mahnung" in classify("doc.pdf", ["Inkassobüro Forderung"])
+    assert "bank" in classify("sparkasse_2026.pdf", ["kurzer text"])
+
+
+def test_builtin_rules_have_no_short_or_nested_medium_terms():
+    for rule in BUILTIN_RULES:
+        folded_medium = [fold(term) for term in rule.medium]
+        folded_providers = [fold(term) for term in rule.providers]
+        for term in folded_medium + folded_providers:
+            assert len(term) >= 3, f"{rule.slug}: short term {term!r}"
+        patterns = list(zip(folded_medium, _compile(rule.medium), strict=True))
+        for term, pattern in patterns:
+            for other in folded_medium:
+                if other != term:
+                    assert not pattern.search(other), (
+                        f"{rule.slug}: medium {term!r} matches inside medium {other!r}"
+                    )
+            for provider in folded_providers:
+                assert not pattern.search(provider), (
+                    f"{rule.slug}: medium {term!r} matches inside provider {provider!r}"
+                )
+
+
+def test_rules_version_upgrade_prunes_stale_auto_tags_and_keeps_overrides(tmp_path, monkeypatch):
+    root = tmp_path / "pdfs"
+    root.mkdir()
+    pdf = root / "doc.pdf"
+    pdf.write_text("Amtsgericht HRB 123 Rechnungsnummer 7 Gesamtbetrag 10 EUR", encoding="utf-8")
+    calls = []
+
+    def extract(path):
+        calls.append(path.name)
+        return [path.read_text(encoding="utf-8")]
+
+    monkeypatch.setattr(index, "extract_pages", extract)
+    monkeypatch.setattr(index, "render_thumbnail", lambda pdf, target: target.write_bytes(b"x"))
+
+    with TestClient(create_app(root, tmp_path / "data")) as client:
+        client.app.state.scanner.wait()
+        doc_id = client.get("/api/documents").json()["results"][0]["id"]
+        assert calls == ["doc.pdf"]
+
+        with connect(client.app.state.scanner.database) as db:
+            db.execute(
+                "INSERT OR IGNORE INTO tags (slug, label_de, label_en, color, builtin) "
+                "VALUES ('custom', 'Custom', 'Custom', 'slate', 0)"
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO document_tags (doc_id, tag, source) "
+                "VALUES (?, 'behorde', 'auto')",
+                (doc_id,),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO document_tags (doc_id, tag, source) "
+                "VALUES (?, 'custom', 'manual')",
+                (doc_id,),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO document_tags (doc_id, tag, source) "
+                "VALUES (?, 'rechnung', 'removed')",
+                (doc_id,),
+            )
+            db.execute("UPDATE documents SET tags_version = 1 WHERE id = ?", (doc_id,))
+
+        calls.clear()
+        client.post("/api/scan")
+        client.app.state.scanner.wait()
+        assert calls == []
+        assert client.get("/api/documents").json()["results"][0]["tags"] == ["custom"]
+
+        with connect(client.app.state.scanner.database) as db:
+            version = db.execute(
+                "SELECT tags_version FROM documents WHERE id = ?", (doc_id,)
+            ).fetchone()["tags_version"]
+            rows = {
+                row["tag"]: row["source"]
+                for row in db.execute(
+                    "SELECT tag, source FROM document_tags WHERE doc_id = ?", (doc_id,)
+                )
+            }
+        assert version == RULES_VERSION
+        assert "behorde" not in rows
+        assert rows["custom"] == "manual"
+        assert rows["rechnung"] == "removed"
 
 
 def test_manual_tags_custom_cleanup_and_removed_survive_rescan(tmp_path, read):

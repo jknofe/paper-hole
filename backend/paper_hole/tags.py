@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 
 from .text import fold
 
-RULES_VERSION = 1
+RULES_VERSION = 2
 MIN_SCORE = 2
 MAX_PAGES = 5
 MAX_TEXT = 30_000
@@ -27,6 +27,7 @@ class TagRule:
     aliases: tuple[str, ...]
     strong: tuple[str, ...]
     medium: tuple[str, ...]
+    providers: tuple[str, ...] = ()
 
 
 def _compile(terms: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
@@ -50,9 +51,6 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "rechnungsbetrag",
             "invoice number",
             "tax invoice",
-            "gesamtbetrag",
-            "zahlbar bis",
-            "fällig am",
         ),
         medium=(
             "rechnung",
@@ -63,10 +61,11 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "ust-idnr",
             "nettobetrag",
             "bruttobetrag",
-            "sepa",
+            "gesamtbetrag",
+            "zahlbar bis",
+            "fällig am",
             "zahlungsziel",
             "überweisen",
-            "betrag",
             "vat",
         ),
     ),
@@ -84,7 +83,10 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "letzte mahnung",
             "mahnbescheid",
             "vollstreckungsbescheid",
-            "inkasso",
+            "inkassobüro",
+            "inkassounternehmen",
+            "inkassoforderung",
+            "inkassoverfahren",
             "payment reminder",
             "final notice",
         ),
@@ -109,7 +111,6 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
         aliases=("insurance", "versicherungen", "police", "policy"),
         strong=(
             "versicherungsschein",
-            "versicherungsnummer",
             "versicherungsbeitrag",
             "beitragsrechnung",
             "schadennummer",
@@ -125,16 +126,19 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
         ),
         medium=(
             "versicherung",
+            "versicherungsnummer",
             "versichert",
             "versicherer",
-            "police",
             "policennummer",
             "selbstbeteiligung",
             "deckungssumme",
             "schadenfall",
             "insurance",
+        ),
+        providers=(
             "allianz",
-            "huk",
+            "huk-coburg",
+            "huk24",
             "axa",
             "ergo",
             "debeka",
@@ -154,37 +158,39 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
         color="teal",
         aliases=("health", "health-insurance", "krankenversicherung", "gkv", "pkv"),
         strong=(
-            "krankenkasse",
-            "krankenversicherung",
-            "versichertennummer",
             "krankenversichertennummer",
-            "pflegeversicherung",
             "gesundheitskarte",
             "mitgliedsbescheinigung",
             "familienversicherung",
             "zusatzbeitrag",
-            "arbeitsunfähigkeit",
-            "krankengeld",
+            "arbeitsunfähigkeitsbescheinigung",
+            "krankenkassenbeitrag",
         ),
         medium=(
-            "aok",
-            "techniker krankenkasse",
-            "tk",
-            "barmer",
-            "dak",
-            "ikk",
-            "bkk",
-            "hek",
-            "hkk",
-            "kkh",
-            "knappschaft",
-            "ik",
+            "krankenkasse",
+            "krankenversicherung",
+            "versichertennummer",
+            "pflegeversicherung",
+            "arbeitsunfähigkeit",
+            "krankengeld",
             "gkv",
             "pkv",
             "beihilfe",
             "heilbehandlung",
             "health insurance",
             "versichertenstatus",
+        ),
+        providers=(
+            "aok",
+            "die techniker",
+            "barmer",
+            "dak-gesundheit",
+            "ikk",
+            "bkk",
+            "hek",
+            "hkk",
+            "kkh",
+            "knappschaft",
         ),
     ),
     TagRule(
@@ -195,44 +201,44 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
         aliases=("behoerde", "behörden", "behoerden", "authority", "amt"),
         strong=(
             "rechtsbehelfsbelehrung",
-            "aktenzeichen",
-            "geschäftszeichen",
             "bußgeldbescheid",
             "gebührenbescheid",
             "bewilligungsbescheid",
             "aufhebungsbescheid",
             "widerspruchsbescheid",
+            "steuerbescheid",
             "bürgeramt",
             "einwohnermeldeamt",
-            "meldebescheinigung",
+            "meldebehörde",
+            "bundesmeldegesetz",
+            "amtliche meldebescheinigung",
+            "meldebestätigung",
             "ordnungsamt",
             "jugendamt",
+            "standesamt",
             "arbeitsagentur",
             "jobcenter",
             "bundesamt",
             "landesamt",
             "stadtverwaltung",
             "gemeindeverwaltung",
-            "amtsgericht",
+            "landratsamt",
+            "kreisverwaltung",
+            "kraftfahrt-bundesamt",
+            "rundfunkbeitrag",
+            "ausländerbehörde",
         ),
         medium=(
             "bescheid",
             "behörde",
+            "aktenzeichen",
+            "geschäftszeichen",
             "finanzamt",
-            "landratsamt",
-            "kreisverwaltung",
-            "stadt",
-            "gemeinde",
             "kommune",
-            "widerspruch",
             "verwaltungsvorschrift",
-            "antrag",
             "vorladung",
-            "rundfunkbeitrag",
             "gez",
-            "kraftfahrt-bundesamt",
-            "authority",
-            "government",
+            "public authority",
         ),
     ),
     TagRule(
@@ -247,20 +253,21 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "einkommensteuererklärung",
             "steuer-id",
             "steueridentifikationsnummer",
-            "steuernummer",
             "lohnsteuerbescheinigung",
             "lohnsteuer",
             "elster",
-            "finanzamt",
             "umsatzsteuererklärung",
             "gewerbesteuer",
-            "grundsteuer",
+            "grundsteuerbescheid",
             "kapitalertragsteuer",
             "steuererklärung",
+            "spendenbescheinigung",
+            "zuwendungsbestätigung",
             "tax return",
             "tax assessment",
         ),
         medium=(
+            "finanzamt",
             "steuer",
             "steuern",
             "steuerjahr",
@@ -270,8 +277,7 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "kirchensteuer",
             "freibetrag",
             "abgeltungsteuer",
-            "spendenbescheinigung",
-            "zuwendungsbestätigung",
+            "grundsteuer",
             "tax",
             "vat return",
         ),
@@ -295,23 +301,36 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "bank statement",
             "account statement",
             "saldenbestätigung",
-            "lastschrift",
+            "umsatzanzeige",
+            "dividendenabrechnung",
+            "jahressteuerbescheinigung",
         ),
         medium=(
-            "bank",
             "girokonto",
             "tagesgeld",
             "festgeld",
             "depot",
+            "depotnummer",
             "wertpapier",
-            "kreditkarte",
-            "überweisung",
             "dauerauftrag",
+            "kontostand",
+            "saldo",
+            "darlehen",
+            "zinsen",
+            "etf",
+            "aktien",
+            "isin",
+            "wkn",
+            "sparplan",
+            "buchungstag",
+            "wertstellung",
+        ),
+        providers=(
             "sparkasse",
             "volksbank",
             "raiffeisenbank",
-            "ing",
             "ing-diba",
+            "ing deutschland",
             "dkb",
             "commerzbank",
             "deutsche bank",
@@ -321,13 +340,6 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "n26",
             "trade republic",
             "scalable",
-            "kontostand",
-            "saldo",
-            "darlehen",
-            "kredit",
-            "zinsen",
-            "etf",
-            "aktien",
         ),
     ),
     TagRule(
@@ -348,7 +360,6 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "kaufvertrag",
             "darlehensvertrag",
             "leasingvertrag",
-            "terms and conditions",
             "contract agreement",
         ),
         medium=(
@@ -356,16 +367,10 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "kündigung",
             "laufzeit",
             "verlängerung",
-            "widerrufsbelehrung",
-            "widerrufsrecht",
-            "agb",
             "vertragspartner",
-            "unterschrift",
             "vereinbarung",
             "vollmacht",
             "contract",
-            "agreement",
-            "cancellation",
             "renewal",
         ),
     ),
@@ -512,16 +517,15 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "stromabrechnung",
             "gasrechnung",
             "gasabrechnung",
-            "jahresabrechnung",
             "zählerstand",
             "zählernummer",
             "abschlagsplan",
             "marktlokations-id",
             "mobilfunkrechnung",
             "festnetzrechnung",
-            "telekom",
-            "vodafone",
-            "telefonica",
+            "mobilfunkvertrag",
+            "dsl-anschluss",
+            "glasfaseranschluss",
             "electricity bill",
             "utility bill",
         ),
@@ -531,20 +535,22 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "energie",
             "kwh",
             "kilowattstunde",
-            "abschlag",
+            "abschlagszahlung",
             "grundpreis",
             "arbeitspreis",
             "netzbetreiber",
             "wasserwerk",
             "fernwärme",
-            "internet",
             "dsl",
             "glasfaser",
-            "mobilfunk",
-            "festnetz",
-            "tarif",
             "datenvolumen",
-            "o2",
+            "jahresabrechnung",
+        ),
+        providers=(
+            "telekom",
+            "vodafone",
+            "telefonica",
+            "o2 germany",
             "1&1",
             "vattenfall",
             "e.on",
@@ -587,7 +593,6 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "zulassung",
             "kennzeichen",
             "fahrgestellnummer",
-            "fin",
             "bußgeld",
             "parkschein",
             "fahrzeug",
@@ -625,13 +630,14 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
             "bestellnummer",
             "artikelnummer",
             "seriennummer",
-            "kundennummer",
             "kaufdatum",
             "kaufbeleg",
             "rückgabe",
             "umtausch",
             "receipt",
             "warranty",
+        ),
+        providers=(
             "amazon",
             "paypal",
             "ebay",
@@ -642,8 +648,17 @@ BUILTIN_RULES: tuple[TagRule, ...] = (
 
 _RULES_BY_SLUG: dict[str, TagRule] = {rule.slug: rule for rule in BUILTIN_RULES}
 _COMPILED_RULES: tuple[
-    tuple[str, tuple[re.Pattern[str], ...], tuple[re.Pattern[str], ...]], ...
-] = tuple((rule.slug, _compile(rule.strong), _compile(rule.medium)) for rule in BUILTIN_RULES)
+    tuple[
+        str,
+        tuple[re.Pattern[str], ...],
+        tuple[re.Pattern[str], ...],
+        tuple[re.Pattern[str], ...],
+    ],
+    ...,
+] = tuple(
+    (rule.slug, _compile(rule.strong), _compile(rule.medium), _compile(rule.providers))
+    for rule in BUILTIN_RULES
+)
 
 _ALIASES: dict[str, str] = {}
 for _rule in BUILTIN_RULES:
@@ -659,11 +674,13 @@ def classify(path: str, pages: list[str]) -> set[str]:
     filename = fold(PurePosixPath(path).stem)
     text = fold("\n".join(pages[:MAX_PAGES])[:MAX_TEXT])
     matched: set[str] = set()
-    for slug, strong_patterns, medium_patterns in _COMPILED_RULES:
+    for slug, strong_patterns, medium_patterns, provider_patterns in _COMPILED_RULES:
         score = 0
         if any(pattern.search(filename) for pattern in strong_patterns):
             score += 2
-        if any(pattern.search(filename) for pattern in medium_patterns):
+        if score < MIN_SCORE and any(pattern.search(filename) for pattern in medium_patterns):
+            score += 2
+        if score < MIN_SCORE and any(pattern.search(filename) for pattern in provider_patterns):
             score += 2
         if score < MIN_SCORE and text:
             for pattern in strong_patterns:
@@ -671,6 +688,9 @@ def classify(path: str, pages: list[str]) -> set[str]:
                     score += 2
                     if score >= MIN_SCORE:
                         break
+        # Provider names add at most +1 in text so multi-bank footers never trigger alone.
+        if score < MIN_SCORE and text and any(p.search(text) for p in provider_patterns):
+            score += 1
         if score < MIN_SCORE and text:
             for pattern in medium_patterns:
                 if pattern.search(text):
