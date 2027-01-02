@@ -1,0 +1,690 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import Icon from './Icon.svelte';
+  import {
+    formatAutoLock,
+    formatLines,
+    parseLines,
+    providerDefaults,
+    type EmailAccount,
+    type EmailProvider,
+    type EmailSettings,
+    type EmailSyncStatus,
+    type VaultStatus,
+  } from './email';
+  import { t } from './i18n';
+
+  interface Props {
+    open: boolean;
+    onclose: () => void;
+    onsynced: () => void;
+    onvaultchange: (unlocked: boolean) => void;
+  }
+
+  let { open, onclose, onsynced, onvaultchange }: Props = $props();
+
+  const closeIcon = 'm4 4 8 8M12 4l-8 8';
+  const lockOptions: (number | null)[] = [null, 24, 72, 168];
+
+  let vault = $state<VaultStatus>({
+    initialized: false,
+    unlocked: false,
+    auto_lock_hours: null,
+    expires_in_seconds: null,
+  });
+  let accounts = $state.raw<EmailAccount[]>([]);
+  let syncStatus = $state<EmailSyncStatus | null>(null);
+  let settings = $state<EmailSettings | null>(null);
+  let patternsText = $state('');
+
+  let setupPassword = $state('');
+  let setupAutoLock = $state<number | null>(null);
+  let unlockPassword = $state('');
+  let rotateOpen = $state(false);
+  let currentPassword = $state('');
+  let newPassword = $state('');
+
+  let provider = $state<EmailProvider>('gmail');
+  let host = $state(providerDefaults('gmail').host);
+  let port = $state(providerDefaults('gmail').port);
+  let accountName = $state('');
+  let username = $state('');
+  let appPassword = $state('');
+  let lookbackYears = $state(2);
+  let customFoldersText = $state('');
+
+  let busy = $state(false);
+  let notice = $state('');
+  let error = $state('');
+  let syncPoll: ReturnType<typeof setTimeout> | undefined;
+
+  async function api<T>(url: string, init?: RequestInit): Promise<T> {
+    const response = await fetch(url, init);
+    if (!response.ok) {
+      let detail = t.email.requestFailed;
+      try {
+        const data = (await response.json()) as { detail?: string };
+        if (response.status === 401) detail = t.email.invalidPassword;
+        else if (data.detail === 'vault_locked') detail = t.email.vaultLockedStatus;
+        else if (data.detail) detail = data.detail;
+      } catch {
+        // Use fallback error text.
+      }
+      throw new Error(detail);
+    }
+    return response.json() as Promise<T>;
+  }
+
+  async function refreshAll(): Promise<void> {
+    try {
+      const [nextVault, nextAccounts, nextSync, nextSettings] = await Promise.all([
+        api<VaultStatus>('/api/email/vault'),
+        api<{ accounts: EmailAccount[] }>('/api/email/accounts'),
+        api<EmailSyncStatus>('/api/email/sync'),
+        api<EmailSettings>('/api/email/settings'),
+      ]);
+      vault = nextVault;
+      onvaultchange(nextVault.unlocked);
+      accounts = nextAccounts.accounts;
+      syncStatus = nextSync;
+      settings = nextSettings;
+      patternsText = formatLines(nextSettings.exclusion_patterns);
+      scheduleSyncPoll(nextSync.running);
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    }
+  }
+
+  function scheduleSyncPoll(running: boolean): void {
+    clearTimeout(syncPoll);
+    if (!running || !open) return;
+    syncPoll = setTimeout(() => {
+      void (async () => {
+        try {
+          const nextSync = await api<EmailSyncStatus>('/api/email/sync');
+          syncStatus = nextSync;
+          if (!nextSync.running) {
+            const nextAccounts = await api<{ accounts: EmailAccount[] }>('/api/email/accounts');
+            accounts = nextAccounts.accounts;
+            onsynced();
+          } else {
+            scheduleSyncPoll(true);
+          }
+        } catch {
+          // Stop polling silently on transient failure.
+        }
+      })();
+    }, 1000);
+  }
+
+  $effect(() => {
+    if (open) {
+      error = '';
+      notice = '';
+      untrack(() => void refreshAll());
+    } else {
+      clearTimeout(syncPoll);
+      setupPassword = '';
+      unlockPassword = '';
+      currentPassword = '';
+      newPassword = '';
+      appPassword = '';
+      rotateOpen = false;
+    }
+  });
+
+  function selectProvider(next: EmailProvider): void {
+    provider = next;
+    const defaults = providerDefaults(next);
+    host = defaults.host;
+    port = defaults.port;
+  }
+
+  async function handleSetup(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    error = '';
+    notice = '';
+    if (setupPassword.length < 8) {
+      error = t.email.passwordTooShort;
+      return;
+    }
+    busy = true;
+    try {
+      vault = await api<VaultStatus>('/api/email/vault/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          master_password: setupPassword,
+          auto_lock_hours: setupAutoLock,
+        }),
+      });
+      setupPassword = '';
+      onvaultchange(vault.unlocked);
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleUnlock(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    error = '';
+    notice = '';
+    busy = true;
+    try {
+      vault = await api<VaultStatus>('/api/email/vault/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ master_password: unlockPassword }),
+      });
+      unlockPassword = '';
+      onvaultchange(vault.unlocked);
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleLock(): Promise<void> {
+    error = '';
+    notice = '';
+    busy = true;
+    try {
+      vault = await api<VaultStatus>('/api/email/vault/lock', { method: 'POST' });
+      rotateOpen = false;
+      currentPassword = '';
+      newPassword = '';
+      onvaultchange(vault.unlocked);
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleAutoLockChange(value: string): Promise<void> {
+    error = '';
+    notice = '';
+    const hours = value === '' ? null : Number(value);
+    try {
+      vault = await api<VaultStatus>('/api/email/vault/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_lock_hours: hours }),
+      });
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    }
+  }
+
+  async function handleRotate(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    error = '';
+    notice = '';
+    if (newPassword.length < 8) {
+      error = t.email.passwordTooShort;
+      return;
+    }
+    busy = true;
+    try {
+      vault = await api<VaultStatus>('/api/email/vault/rotate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      currentPassword = '';
+      newPassword = '';
+      rotateOpen = false;
+      notice = t.email.rotateSuccess;
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function testDraftConnection(): Promise<void> {
+    error = '';
+    notice = '';
+    busy = true;
+    try {
+      const folders = parseLines(customFoldersText);
+      const res = await api<{ ok: boolean; folder_count: number }>('/api/email/accounts/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider,
+          host,
+          port: Number(port),
+          username,
+          password: appPassword,
+          folders: folders.length ? folders : null,
+        }),
+      });
+      notice = t.email.testOk(res.folder_count);
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleAddAccount(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    error = '';
+    notice = '';
+    busy = true;
+    try {
+      const folders = parseLines(customFoldersText);
+      await api<EmailAccount>('/api/email/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: accountName,
+          provider,
+          host,
+          port: Number(port),
+          username,
+          password: appPassword,
+          folders: folders.length ? folders : null,
+          lookback_years: Number(lookbackYears),
+          enabled: true,
+          trigger_backfill: true,
+        }),
+      });
+      accountName = '';
+      username = '';
+      appPassword = '';
+      customFoldersText = '';
+      await refreshAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function testSavedAccount(id: number): Promise<void> {
+    error = '';
+    notice = '';
+    busy = true;
+    try {
+      const res = await api<{ ok: boolean; folder_count: number }>(`/api/email/accounts/${id}/test`, {
+        method: 'POST',
+      });
+      notice = t.email.testOk(res.folder_count);
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function triggerSync(accountId: number | null): Promise<void> {
+    error = '';
+    notice = '';
+    try {
+      syncStatus = await api<EmailSyncStatus>('/api/email/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_id: accountId }),
+      });
+      scheduleSyncPoll(true);
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    }
+  }
+
+  async function deleteAccount(id: number): Promise<void> {
+    if (!window.confirm(t.email.confirmDelete)) return;
+    error = '';
+    notice = '';
+    try {
+      await api(`/api/email/accounts/${id}`, { method: 'DELETE' });
+      await refreshAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    }
+  }
+
+  async function saveSettings(): Promise<void> {
+    error = '';
+    notice = '';
+    try {
+      settings = await api<EmailSettings>('/api/email/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exclusion_patterns: parseLines(patternsText) }),
+      });
+      patternsText = formatLines(settings.exclusion_patterns);
+      notice = t.email.settingsSaved;
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    }
+  }
+
+  function resetPatterns(): void {
+    if (settings) patternsText = formatLines(settings.default_exclusion_patterns);
+  }
+</script>
+
+{#if open}
+  <div class="modal-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="email-modal-title">
+      <div class="modal-head">
+        <h2 id="email-modal-title">{t.email.title}</h2>
+        <button type="button" class="round" aria-label={t.email.close} onclick={onclose}>
+          <Icon path={closeIcon} />
+        </button>
+      </div>
+
+      <div class="modal-body">
+        {#if error}<p class="modal-alert error" role="alert">{error}</p>{/if}
+        {#if notice}<p class="modal-alert ok" role="status">{notice}</p>{/if}
+
+        <div class="modal-card">
+          <div class="modal-row-between">
+            <h3>{t.email.vault}</h3>
+            <span class={['vault-badge', { unlocked: vault.unlocked }]}>
+              {vault.unlocked ? t.email.vaultUnlocked : t.email.vaultLocked}
+            </span>
+          </div>
+
+          {#if !vault.initialized}
+            <p class="modal-hint">{t.email.vaultSetupHint}</p>
+            <form class="modal-form" onsubmit={handleSetup}>
+              <input
+                type="text"
+                name="username"
+                value="paperhole-vault"
+                autocomplete="username"
+                class="sr-only"
+                aria-hidden="true"
+                tabindex="-1"
+                readonly
+              />
+              <label>
+                <span>{t.email.masterPassword}</span>
+                <input
+                  type="password"
+                  name="password"
+                  autocomplete="new-password"
+                  minlength="8"
+                  required
+                  bind:value={setupPassword}
+                />
+              </label>
+              <label>
+                <span>{t.email.autoLock}</span>
+                <select bind:value={setupAutoLock}>
+                  {#each lockOptions as opt (opt ?? 'none')}
+                    <option value={opt}>{formatAutoLock(opt, t.email.untilRestart)}</option>
+                  {/each}
+                </select>
+              </label>
+              <div class="modal-actions">
+                <button type="submit" class="button primary" disabled={busy}>
+                  {t.email.setupVault}
+                </button>
+              </div>
+            </form>
+          {:else if !vault.unlocked}
+            <p class="modal-hint">{t.email.vaultLockedHint}</p>
+            <form class="modal-form" onsubmit={handleUnlock}>
+              <input
+                type="text"
+                name="username"
+                value="paperhole-vault"
+                autocomplete="username"
+                class="sr-only"
+                aria-hidden="true"
+                tabindex="-1"
+                readonly
+              />
+              <label>
+                <span>{t.email.masterPassword}</span>
+                <input
+                  type="password"
+                  name="password"
+                  autocomplete="current-password"
+                  required
+                  bind:value={unlockPassword}
+                />
+              </label>
+              <div class="modal-actions">
+                <button type="submit" class="button primary" disabled={busy}>
+                  {t.email.unlock}
+                </button>
+              </div>
+            </form>
+          {:else}
+            <div class="modal-inline">
+              <label class="inline-select">
+                <span>{t.email.autoLock}</span>
+                <select
+                  value={vault.auto_lock_hours === null ? '' : String(vault.auto_lock_hours)}
+                  onchange={(e) => void handleAutoLockChange((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  {#each lockOptions as opt (opt ?? 'none')}
+                    <option value={opt === null ? '' : String(opt)}>
+                      {formatAutoLock(opt, t.email.untilRestart)}
+                    </option>
+                  {/each}
+                </select>
+              </label>
+              <button type="button" class="button" onclick={() => (rotateOpen = !rotateOpen)}>
+                {t.email.rotateTitle}
+              </button>
+              <button type="button" class="button" disabled={busy} onclick={() => void handleLock()}>
+                {t.email.lock}
+              </button>
+            </div>
+
+            {#if rotateOpen}
+              <form class="modal-form nested" onsubmit={handleRotate}>
+                <input
+                  type="text"
+                  name="username"
+                  value="paperhole-vault"
+                  autocomplete="username"
+                  class="sr-only"
+                  aria-hidden="true"
+                  tabindex="-1"
+                  readonly
+                />
+                <label>
+                  <span>{t.email.currentPassword}</span>
+                  <input
+                    type="password"
+                    name="current-password"
+                    autocomplete="current-password"
+                    required
+                    bind:value={currentPassword}
+                  />
+                </label>
+                <label>
+                  <span>{t.email.newPassword}</span>
+                  <input
+                    type="password"
+                    name="new-password"
+                    autocomplete="new-password"
+                    minlength="8"
+                    required
+                    bind:value={newPassword}
+                  />
+                </label>
+                <div class="modal-actions">
+                  <button type="submit" class="button primary" disabled={busy}>
+                    {t.email.rotateAction}
+                  </button>
+                </div>
+              </form>
+            {/if}
+          {/if}
+        </div>
+
+        <div class="modal-card">
+          <div class="modal-row-between">
+            <h3>{t.email.accounts}</h3>
+            <button
+              type="button"
+              class="button"
+              disabled={!vault.unlocked || Boolean(syncStatus?.running) || !accounts.length}
+              onclick={() => void triggerSync(null)}
+            >
+              {syncStatus?.running ? t.email.syncing : t.email.syncNow}
+            </button>
+          </div>
+
+          {#if syncStatus?.last_status === 'vault_locked'}
+            <p class="modal-hint">{t.email.vaultLockedStatus}</p>
+          {:else if syncStatus?.last_status && !syncStatus.running}
+            <p class="modal-hint">
+              {t.email.syncSummary(syncStatus.imported, syncStatus.duplicates, syncStatus.skipped)}
+            </p>
+            {#if syncStatus.errors.length}
+              <p class="modal-alert error" role="alert">{syncStatus.errors.join(' · ')}</p>
+            {/if}
+          {/if}
+
+          {#if accounts.length}
+            <ul class="account-list">
+              {#each accounts as acc (acc.id)}
+                <li class="account-item">
+                  <div class="account-info">
+                    <strong>{acc.name}</strong>
+                    <span class="account-meta">
+                      {t.email.providers[acc.provider]} · {acc.username}
+                    </span>
+                    <span class="account-meta">
+                      {#if acc.last_sync_status === 'vault_locked'}
+                        {t.email.vaultLockedStatus}
+                      {:else if acc.last_sync_at}
+                        {acc.last_sync_status} · {t.email.importedCount(acc.last_imported_count)}{acc.last_sync_error ? ` · ${acc.last_sync_error}` : ''}
+                      {:else}
+                        {t.email.neverSynced}
+                      {/if}
+                    </span>
+                  </div>
+                  <div class="account-actions">
+                    <button
+                      type="button"
+                      class="button"
+                      disabled={!vault.unlocked || busy}
+                      onclick={() => void testSavedAccount(acc.id)}
+                    >
+                      {t.email.testConnection}
+                    </button>
+                    <button
+                      type="button"
+                      class="button"
+                      disabled={!vault.unlocked || Boolean(syncStatus?.running)}
+                      onclick={() => void triggerSync(acc.id)}
+                    >
+                      {t.email.syncNow}
+                    </button>
+                    <button
+                      type="button"
+                      class="button danger"
+                      onclick={() => void deleteAccount(acc.id)}
+                    >
+                      {t.email.deleteAccount}
+                    </button>
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="modal-hint">{t.email.noAccounts}</p>
+          {/if}
+
+          {#if vault.unlocked}
+            <details class="modal-details">
+              <summary>{t.email.addAccount}</summary>
+              <form class="modal-form nested" onsubmit={handleAddAccount}>
+                <div class="modal-grid">
+                  <label>
+                    <span>{t.email.provider}</span>
+                    <select
+                      value={provider}
+                      onchange={(e) => selectProvider((e.currentTarget as HTMLSelectElement).value as EmailProvider)}
+                    >
+                      <option value="gmail">{t.email.providers.gmail}</option>
+                      <option value="icloud">{t.email.providers.icloud}</option>
+                      <option value="custom">{t.email.providers.custom}</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>{t.email.accountName}</span>
+                    <input type="text" bind:value={accountName} />
+                  </label>
+                  <label>
+                    <span>{t.email.host}</span>
+                    <input type="text" required bind:value={host} />
+                  </label>
+                  <label>
+                    <span>{t.email.port}</span>
+                    <input type="number" min="1" max="65535" required bind:value={port} />
+                  </label>
+                  <label>
+                    <span>{t.email.username}</span>
+                    <input type="text" required autocomplete="off" bind:value={username} />
+                  </label>
+                  <label>
+                    <span>{t.email.appPassword}</span>
+                    <input type="password" required autocomplete="off" bind:value={appPassword} />
+                  </label>
+                  <label>
+                    <span>{t.email.lookbackYears}</span>
+                    <input type="number" min="1" max="20" required bind:value={lookbackYears} />
+                  </label>
+                </div>
+                <label>
+                  <span>{t.email.customFolders}</span>
+                  <textarea rows="2" bind:value={customFoldersText}></textarea>
+                </label>
+                <div class="modal-actions">
+                  <button
+                    type="button"
+                    class="button"
+                    disabled={busy || !username || !appPassword || !host}
+                    onclick={() => void testDraftConnection()}
+                  >
+                    {t.email.testConnection}
+                  </button>
+                  <button type="submit" class="button primary" disabled={busy}>
+                    {t.email.addAndBackfill}
+                  </button>
+                </div>
+              </form>
+            </details>
+          {/if}
+        </div>
+
+        <details class="modal-card modal-details">
+          <summary>{t.email.exclusionsTitle}</summary>
+          <p class="modal-hint">
+            {t.email.exclusionsHint}
+            {#if settings?.keep_patterns.length}
+              <strong>{t.email.keepNote}</strong> {settings.keep_patterns.join(', ')}
+            {/if}
+          </p>
+          <textarea rows="6" bind:value={patternsText}></textarea>
+          <div class="modal-actions">
+            <button type="button" class="button" onclick={resetPatterns}>
+              {t.email.resetDefaults}
+            </button>
+            <button type="button" class="button primary" onclick={() => void saveSettings()}>
+              {t.email.saveSettings}
+            </button>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+{/if}

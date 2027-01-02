@@ -12,6 +12,8 @@ services:
       # How often the PDF folder is rescanned automatically (seconds; 0 disables).
       TZ: ${TZ:-Europe/Berlin}
       SCAN_INTERVAL: ${SCAN_INTERVAL:-60}
+      # How often unlocked email accounts are synced automatically (seconds; 0 disables).
+      EMAIL_SYNC_INTERVAL: ${EMAIL_SYNC_INTERVAL:-86400}
     volumes:
       - type: bind
         source: ${PDF_DIR:-${HOME}/paper-hole-pdfs}

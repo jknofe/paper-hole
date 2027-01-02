@@ -1,0 +1,577 @@
+"""Tests for IMAP folder resolution, sync lifecycle, UIDVALIDITY fallback, dedupe, and API."""
+
+import io
+import logging
+import ssl
+import zipfile
+from datetime import date
+from email.message import EmailMessage
+
+import pytest
+from fastapi.testclient import TestClient
+
+from paper_hole import index
+from paper_hole.api import create_app
+from paper_hole.email_sync import EmailSyncService
+from paper_hole.imap_client import parse_list_line, resolve_folders
+from paper_hole.vault import CredentialVault, VaultLockedError
+
+TEST_KDF = {"n": 1024, "r": 8, "p": 1, "dklen": 32}
+
+
+def _make_msg(
+    filename: str,
+    pdf_bytes: bytes,
+    *,
+    subject: str = "Rechnung Nr. 42",
+    sender: str = "shop@example.test",
+    message_id: str = "<m1@example.test>",
+    maintype: str = "application",
+    subtype: str = "octet-stream",
+) -> bytes:
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["Subject"] = subject
+    msg["Date"] = "Wed, 20 May 2026 09:00:00 +0000"
+    msg["Message-ID"] = message_id
+    msg.set_content("Attached document.")
+    msg.add_attachment(pdf_bytes, maintype=maintype, subtype=subtype, filename=filename)
+    return msg.as_bytes()
+
+
+class FakeImap:
+    """In-memory IMAP4_SSL double verifying TLS, readonly=True, and BODY.PEEK[]."""
+
+    def __init__(self, mailboxes: dict[str, tuple[int, dict[int, bytes]]], list_lines: list[bytes]):
+        self.mailboxes = mailboxes
+        self.list_lines = list_lines
+        self.selected_readonly: list[tuple[str, bool]] = []
+        self.search_calls: list[tuple] = []
+        self.fetch_calls: list[tuple] = []
+        self.current_folder: str | None = None
+        self.logged_out = False
+        self.ssl_context: ssl.SSLContext | None = None
+        self.host = ""
+        self.port = 0
+
+    def connect(self, host, port, ssl_context=None, timeout=None):
+        self.host = host
+        self.port = port
+        self.ssl_context = ssl_context
+        return self
+
+    def login(self, username, password):
+        self.username = username
+        self.password = password
+        return "OK", [b"logged in"]
+
+    def list(self):
+        return "OK", list(self.list_lines)
+
+    def select(self, mailbox, readonly=False):
+        clean = mailbox.strip('"').replace('\\"', '"').replace("\\\\", "\\")
+        self.selected_readonly.append((clean, readonly))
+        if clean not in self.mailboxes:
+            return "NO", [b"missing"]
+        self.current_folder = clean
+        return "OK", [str(len(self.mailboxes[clean][1])).encode()]
+
+    def response(self, code):
+        if code == "UIDVALIDITY" and self.current_folder is not None:
+            uv, _ = self.mailboxes[self.current_folder]
+            return code, [str(uv).encode()]
+        return code, [None]
+
+    def status(self, mailbox, names):
+        clean = mailbox.strip('"').replace('\\"', '"').replace("\\\\", "\\")
+        uv, _ = self.mailboxes[clean]
+        return "OK", [f'"{clean}" (UIDVALIDITY {uv})'.encode()]
+
+    def uid(self, command, *args):
+        if command == "SEARCH":
+            self.search_calls.append(args)
+            _, msgs = self.mailboxes[self.current_folder]
+            all_uids = sorted(msgs)
+            if "UID" in args:
+                rng = args[args.index("UID") + 1]
+                start = int(rng.split(":")[0])
+                hits = [u for u in all_uids if u >= start]
+                # Emulate RFC 3501 quirk: returning highest UID when range exceeds max.
+                if not hits and all_uids:
+                    hits = [all_uids[-1]]
+                return "OK", [" ".join(str(u) for u in hits).encode()]
+            return "OK", [" ".join(str(u) for u in all_uids).encode()]
+        if command == "FETCH":
+            uid_val = int(args[0])
+            spec = args[1]
+            self.fetch_calls.append((uid_val, spec))
+            _, msgs = self.mailboxes[self.current_folder]
+            if uid_val not in msgs:
+                return "NO", [None]
+            return "OK", [(b"1 (BODY[] {10})", msgs[uid_val])]
+        return "NO", [None]
+
+    def logout(self):
+        self.logged_out = True
+        return "BYE", [b"bye"]
+
+
+@pytest.fixture
+def poppler(monkeypatch):
+    def extract(pdf):
+        content = pdf.read_bytes()
+        if b"broken" in content:
+            return None
+        return [content.decode("utf-8", errors="ignore")]
+
+    monkeypatch.setattr(index, "extract_pages", extract)
+    monkeypatch.setattr(index, "render_thumbnail", lambda pdf, target: target.write_bytes(b"img"))
+
+
+def test_provider_folder_resolution():
+    gmail_listed = [
+        parse_list_line(b'(\\HasNoChildren) "/" "INBOX"'),
+        parse_list_line(b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"'),
+        parse_list_line(b'(\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"'),
+    ]
+    assert resolve_folders(gmail_listed, "gmail") == ["[Gmail]/All Mail"]
+
+    gmail_de = [
+        parse_list_line(b'(\\HasNoChildren) "/" "INBOX"'),
+        parse_list_line(b'(\\HasNoChildren \\All) "/" "[Google Mail]/Alle Nachrichten"'),
+    ]
+    assert resolve_folders(gmail_de, "gmail") == ["[Google Mail]/Alle Nachrichten"]
+
+    icloud_listed = [
+        parse_list_line(b'(\\HasNoChildren) "/" "Notes"'),
+        parse_list_line(b'(\\HasNoChildren \\Junk) "/" "Junk"'),
+        parse_list_line(b'(\\HasNoChildren) "/" "Deleted Messages"'),
+        parse_list_line(b'(\\HasNoChildren \\Trash) "/" "Trash"'),
+        parse_list_line(b'(\\HasNoChildren) "/" "Trash/Old"'),
+        parse_list_line(b'(\\HasNoChildren \\Drafts) "/" "Drafts"'),
+        parse_list_line(b'(\\HasNoChildren) "/" "Invoices"'),
+        parse_list_line(b'(\\HasNoChildren) "/" "Sent Messages"'),
+        parse_list_line(b'(\\HasNoChildren) "/" "Archive"'),
+        parse_list_line(b'(\\HasNoChildren) "/" "INBOX"'),
+        parse_list_line(b'(\\Noselect) "/" "Virtual"'),
+    ]
+    assert resolve_folders(icloud_listed, "icloud") == [
+        "INBOX",
+        "Archive",
+        "Sent Messages",
+        "Invoices",
+    ]
+    assert resolve_folders(icloud_listed, "custom", ["Tax", "Receipts"]) == ["Tax", "Receipts"]
+
+
+def test_sync_lifecycle_security_uidvalidity_and_deduplication(tmp_path, poppler, caplog):
+    caplog.set_level(logging.DEBUG)
+    pdf_root = tmp_path / "pdfs"
+    pdf_root.mkdir()
+    existing_pdf = b"%PDF-1.4\nExisting Folder Document"
+    (pdf_root / "existing.pdf").write_bytes(existing_pdf)
+
+    invoice_pdf = b"%PDF-1.4\nRechnungsnummer 99 Gesamtbetrag 49 EUR"
+    second_pdf = b"%PDF-1.4\nSteuerbescheid Einkommensteuer 2026"
+    duplicate_pdf = b"%PDF-1.4\nKontoauszug Sparkasse 2026"
+    agb_pdf = b"%PDF-1.4\nAllgemeine Geschaeftsbedingungen"
+
+    gmail_mailboxes = {
+        "[Gmail]/All Mail": (
+            100,
+            {
+                1: _make_msg("already-in-folder.pdf", existing_pdf, message_id="<dup1@test>"),
+                2: _make_msg("Rechnung_99.pdf", invoice_pdf, message_id="<inv1@test>"),
+                3: _make_msg("AGB_2026.pdf", agb_pdf, message_id="<agb1@test>"),
+                4: _make_msg("Kontoauszug.pdf", duplicate_pdf, message_id="<bank1@test>"),
+            },
+        )
+    }
+    icloud_mailboxes = {
+        "INBOX": (
+            50,
+            {
+                10: _make_msg("Kontoauszug_copy.pdf", duplicate_pdf, message_id="<bank2@test>"),
+            },
+        ),
+        "Archive": (51, {}),
+        "Sent Messages": (52, {}),
+        "Trash": (53, {99: _make_msg("Trash.pdf", second_pdf, message_id="<trash@test>")}),
+    }
+
+    gmail_fakes: list[FakeImap] = []
+    icloud_fakes: list[FakeImap] = []
+
+    def factory(host, port, ssl_context=None, timeout=None):
+        if host == "imap.gmail.com":
+            fake = FakeImap(
+                gmail_mailboxes,
+                [b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"'],
+            )
+            gmail_fakes.append(fake)
+        else:
+            fake = FakeImap(
+                icloud_mailboxes,
+                [
+                    b'(\\HasNoChildren) "/" "INBOX"',
+                    b'(\\HasNoChildren) "/" "Archive"',
+                    b'(\\HasNoChildren) "/" "Sent Messages"',
+                    b'(\\HasNoChildren \\Trash) "/" "Trash"',
+                ],
+            )
+            icloud_fakes.append(fake)
+        return fake.connect(host, port, ssl_context=ssl_context, timeout=timeout)
+
+    data_dir = tmp_path / "data"
+    scanner = index.Scanner(pdf_root, data_dir)
+    scanner.start()
+    scanner.wait()
+
+    vault = CredentialVault(scanner.database, kdf_params=TEST_KDF)
+    secret_master = "super-secret-master-pw"
+    secret_gmail = "gmail-app-password-xyz"
+    secret_icloud = "icloud-app-password-abc"
+    vault.initialize(secret_master)
+
+    service = EmailSyncService(
+        scanner.database,
+        data_dir / "email_pdfs",
+        scanner.thumbs,
+        scanner,
+        vault,
+        imap_factory=factory,
+    )
+
+    acc_gmail = service.add_account(
+        name="Gmail",
+        provider="gmail",
+        username="user1@example.test",
+        password=secret_gmail,
+        lookback_years=3,
+        trigger_backfill=False,
+    )
+    acc_icloud = service.add_account(
+        name="iCloud",
+        provider="icloud",
+        username="user2@example.test",
+        password=secret_icloud,
+        lookback_years=2,
+        trigger_backfill=False,
+    )
+
+    # First sync: imports invoice_pdf and duplicate_pdf, skips existing_pdf (dup) & AGB (excluded).
+    res1 = service.sync_all(trigger="manual")
+    assert res1["status"] == "ok"
+    assert res1["imported"] == 2
+    assert res1["duplicates"] == 2  # existing_pdf in folder + duplicate_pdf in iCloud
+    assert res1["skipped"] == 1
+    assert res1["uidvalidity_resets"] == 0
+
+    # Security guardrails verified on fakes.
+    for fake in gmail_fakes + icloud_fakes:
+        assert fake.ssl_context is not None
+        assert fake.ssl_context.verify_mode == ssl.CERT_REQUIRED
+        assert fake.ssl_context.check_hostname is True
+        assert all(ro is True for _, ro in fake.selected_readonly)
+        assert all(spec == "(BODY.PEEK[])" for _, spec in fake.fetch_calls)
+        assert fake.logged_out is True
+
+    # Trash folder was never selected on iCloud.
+    assert "Trash" not in [name for name, _ in icloud_fakes[0].selected_readonly]
+    # Lookback SINCE used on initial backfill.
+    assert "SINCE" in gmail_fakes[0].search_calls[0]
+
+    # Email metadata preserved and auto-tags applied.
+    with index.connect(scanner.database) as db:
+        meta_rows = {
+            row["original_filename"]: row for row in db.execute("SELECT * FROM document_email_meta")
+        }
+        assert set(meta_rows) == {"Rechnung_99.pdf", "Kontoauszug.pdf"}
+        assert meta_rows["Rechnung_99.pdf"]["sender"] == "shop@example.test"
+        assert meta_rows["Rechnung_99.pdf"]["subject"] == "Rechnung Nr. 42"
+        assert meta_rows["Rechnung_99.pdf"]["account_id"] == acc_gmail["id"]
+        assert meta_rows["Rechnung_99.pdf"]["folder"] == "[Gmail]/All Mail"
+        inv_tags = {
+            r["tag"]
+            for r in db.execute(
+                "SELECT tag FROM document_tags WHERE doc_id = ?",
+                (meta_rows["Rechnung_99.pdf"]["doc_id"],),
+            )
+        }
+        assert "rechnung" in inv_tags
+
+    # Folder rescan must not remove email-imported documents.
+    scanner.start()
+    scanner.wait()
+    with index.connect(scanner.database) as db:
+        sources = {row["source"] for row in db.execute("SELECT source FROM documents")}
+        assert sources == {"folder", "email"}
+
+    # Incremental sync with no new UIDs imports nothing and handles RFC 3501 quirk.
+    gmail_fakes.clear()
+    res2 = service.sync_account(acc_gmail["id"], trigger="manual")
+    assert res2["imported"] == 0 and res2["duplicates"] == 0
+    assert gmail_fakes[0].search_calls[0] == (None, "UID", "5:*")
+    assert gmail_fakes[0].fetch_calls == []
+
+    # Add new message UID 5 -> fetched incrementally.
+    gmail_mailboxes["[Gmail]/All Mail"][1][5] = _make_msg(
+        "Steuer_2026.pdf", second_pdf, message_id="<tax1@test>"
+    )
+    res3 = service.sync_account(acc_gmail["id"], trigger="manual")
+    assert res3["imported"] == 1
+
+    # UIDVALIDITY change triggers lookback fallback without duplicating existing docs.
+    gmail_mailboxes["[Gmail]/All Mail"] = (
+        200,
+        dict(gmail_mailboxes["[Gmail]/All Mail"][1]),
+    )
+    gmail_fakes.clear()
+    res4 = service.sync_account(acc_gmail["id"], trigger="manual")
+    assert res4["uidvalidity_resets"] == 1
+    assert res4["imported"] == 0
+    assert res4["duplicates"] == 4
+    assert "SINCE" in gmail_fakes[0].search_calls[0]
+
+    # When vault is locked, scheduled sync skips cleanly with vault_locked status.
+    vault.lock()
+    res_locked = service.sync_all(trigger="scheduled")
+    assert res_locked["status"] == "vault_locked"
+    assert service.get_account(acc_icloud["id"])["last_sync_status"] == "vault_locked"
+
+    # Secrets must never appear in logs.
+    log_text = caplog.text
+    assert secret_master not in log_text
+    assert secret_gmail not in log_text
+    assert secret_icloud not in log_text
+    assert "LOGIN" not in log_text
+
+
+def test_email_api_endpoints_write_only_and_serving(tmp_path, poppler, monkeypatch):
+    pdf_root = tmp_path / "pdfs"
+    pdf_root.mkdir()
+    data_dir = tmp_path / "data"
+    invoice_pdf = b"%PDF-1.4\nRechnungsnummer 777 Gesamtbetrag 12 EUR"
+
+    def factory(host, port, ssl_context=None, timeout=None):
+        fake = FakeImap(
+            {
+                "[Gmail]/All Mail": (
+                    1,
+                    {1: _make_msg("Bill_777.pdf", invoice_pdf, message_id="<b777@test>")},
+                )
+            },
+            [b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"'],
+        )
+        return fake.connect(host, port, ssl_context=ssl_context, timeout=timeout)
+
+    monkeypatch.setattr("paper_hole.email_sync.imaplib.IMAP4_SSL", factory)
+
+    with TestClient(create_app(pdf_root, data_dir)) as client:
+        client.app.state.scanner.wait()
+        client.app.state.vault._kdf_params = TEST_KDF
+        client.app.state.email_sync._imap_factory = factory
+
+        # Uninitialized vault rejects account creation & sync.
+        assert client.get("/api/email/vault").json()["initialized"] is False
+        assert client.post("/api/email/sync").status_code == 423
+
+        setup = client.post(
+            "/api/email/vault/setup",
+            json={"master_password": "api-master-password", "auto_lock_hours": 72},
+        )
+        assert setup.status_code == 201
+        assert setup.headers["cache-control"] == "no-store"
+        assert setup.json()["unlocked"] is True
+
+        # Test connection endpoint works and returns folder count.
+        test_res = client.post(
+            "/api/email/accounts/test",
+            json={
+                "provider": "gmail",
+                "username": "u@example.test",
+                "password": "app-pw-value",
+            },
+        )
+        assert test_res.status_code == 200
+        assert test_res.json()["ok"] is True
+
+        # Create account triggers initial backfill; password is never echoed back.
+        created = client.post(
+            "/api/email/accounts",
+            json={
+                "name": "Personal Gmail",
+                "provider": "gmail",
+                "username": "u@example.test",
+                "password": "app-pw-value",
+                "lookback_years": 2,
+                "trigger_backfill": True,
+            },
+        )
+        assert created.status_code == 201
+        body = created.json()
+        assert "password" not in body and "password_ct" not in body and "password_nonce" not in body
+        client.app.state.email_sync.wait(timeout=5)
+
+        listed_accounts = client.get("/api/email/accounts")
+        assert listed_accounts.status_code == 200
+        assert "app-pw-value" not in listed_accounts.text
+
+        # Imported email PDF is served by /file and bundled via /api/bundle.
+        docs = client.get("/api/documents").json()["results"]
+        assert [d["name"] for d in docs] == ["Bill_777.pdf"]
+        doc_id = docs[0]["id"]
+        assert client.get(f"/api/documents/{doc_id}/file").content == invoice_pdf
+        bundle_res = client.post("/api/bundle", json={"ids": [doc_id]})
+        assert bundle_res.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(bundle_res.content)) as zf:
+            assert zf.read("Bill_777.pdf") == invoice_pdf
+
+        # Settings update round-trips.
+        settings_res = client.put(
+            "/api/email/settings",
+            json={"exclusion_patterns": ["AGB", " CustomPattern "]},
+        )
+        assert settings_res.status_code == 200
+        assert settings_res.json()["exclusion_patterns"] == ["AGB", "CustomPattern"]
+
+        # Lock -> manual sync and account update return 423 vault_locked.
+        assert client.post("/api/email/vault/lock").json()["unlocked"] is False
+        assert client.post("/api/email/sync").status_code == 423
+        assert (
+            client.put(
+                f"/api/email/accounts/{body['id']}",
+                json={"host": "attacker.example.test"},
+            ).status_code
+            == 423
+        )
+
+        # Unlock, update config & account (provider switch updates preset host), test saved account.
+        assert (
+            client.post("/api/email/vault/unlock", json={"master_password": "wrong"}).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/email/vault/unlock", json={"master_password": "api-master-password"}
+            ).status_code
+            == 200
+        )
+        cfg_res = client.put("/api/email/vault/config", json={"auto_lock_hours": 24})
+        assert cfg_res.status_code == 200 and cfg_res.json()["auto_lock_hours"] == 24
+
+        upd_res = client.put(
+            f"/api/email/accounts/{body['id']}",
+            json={"name": "iCloud Mail", "provider": "icloud"},
+        )
+        assert upd_res.status_code == 200
+        assert upd_res.json()["host"] == "imap.mail.me.com"
+        assert upd_res.json()["port"] == 993
+
+        saved_test = client.post(f"/api/email/accounts/{body['id']}/test")
+        assert saved_test.status_code == 200 and saved_test.json()["ok"] is True
+
+        # Path confinement: symlink replacing an email-imported PDF outside email_root -> 404.
+        secret = tmp_path / "secret.pdf"
+        secret.write_bytes(b"%PDF-1.4 secret")
+        with index.connect(client.app.state.scanner.database) as db:
+            row = db.execute("SELECT path FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        email_file = data_dir / "email_pdfs" / row["path"]
+        email_file.unlink()
+        email_file.symlink_to(secret)
+        assert client.get(f"/api/documents/{doc_id}/file").status_code == 404
+
+        assert (
+            client.post(
+                "/api/email/vault/rotate",
+                json={
+                    "current_password": "api-master-password",
+                    "new_password": "api-master-password-new",
+                },
+            ).status_code
+            == 200
+        )
+        assert client.delete(f"/api/email/accounts/{body['id']}").status_code == 200
+        assert client.get("/api/email/accounts").json()["accounts"] == []
+
+
+def test_empty_lookback_folder_keeps_since_search(tmp_path, poppler):
+    mailboxes = {"[Gmail]/All Mail": (77, {})}
+    fakes: list[FakeImap] = []
+
+    def factory(host, port, ssl_context=None, timeout=None):
+        fake = FakeImap(mailboxes, [b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"'])
+        fakes.append(fake)
+        return fake.connect(host, port, ssl_context=ssl_context, timeout=timeout)
+
+    pdf_root = tmp_path / "pdfs"
+    pdf_root.mkdir()
+    data_dir = tmp_path / "data"
+    scanner = index.Scanner(pdf_root, data_dir)
+    vault = CredentialVault(scanner.database, kdf_params=TEST_KDF)
+    vault.initialize("strong-master-pw")
+    service = EmailSyncService(
+        scanner.database,
+        data_dir / "email_pdfs",
+        scanner.thumbs,
+        scanner,
+        vault,
+        imap_factory=factory,
+    )
+    acc = service.add_account(
+        name="Empty Gmail",
+        provider="gmail",
+        username="empty@example.test",
+        password="pw",
+        lookback_years=1,
+        trigger_backfill=False,
+    )
+    assert service.sync_account(acc["id"])["imported"] == 0
+    assert "SINCE" in fakes[0].search_calls[0]
+
+    # Second sync still uses SINCE because last_uid remained 0.
+    fakes.clear()
+    assert service.sync_account(acc["id"])["imported"] == 0
+    assert "SINCE" in fakes[0].search_calls[0]
+
+
+def test_single_account_sync_while_locked_only_marks_that_account(tmp_path, poppler):
+    pdf_root = tmp_path / "pdfs"
+    pdf_root.mkdir()
+    data_dir = tmp_path / "data"
+    scanner = index.Scanner(pdf_root, data_dir)
+    vault = CredentialVault(scanner.database, kdf_params=TEST_KDF)
+    vault.initialize("strong-master-pw")
+    service = EmailSyncService(
+        scanner.database,
+        data_dir / "email_pdfs",
+        scanner.thumbs,
+        scanner,
+        vault,
+    )
+    acc1 = service.add_account(
+        name="One",
+        provider="gmail",
+        username="one@example.test",
+        password="pw1",
+        trigger_backfill=False,
+    )
+    acc2 = service.add_account(
+        name="Two",
+        provider="icloud",
+        username="two@example.test",
+        password="pw2",
+        trigger_backfill=False,
+    )
+    vault.lock()
+    with pytest.raises(VaultLockedError):
+        service.start_sync(account_id=acc1["id"], trigger="manual")
+    assert service.get_account(acc1["id"])["last_sync_status"] == "vault_locked"
+    assert service.get_account(acc2["id"])["last_sync_status"] is None
+
+
+def test_imap_date_format_is_locale_independent():
+    from paper_hole.imap_client import format_imap_date
+
+    assert format_imap_date(date(2026, 3, 5)) == "05-Mar-2026"
+    assert format_imap_date(date(2026, 12, 31)) == "31-Dec-2026"

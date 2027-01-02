@@ -28,7 +28,63 @@ CREATE TABLE IF NOT EXISTS documents (
     mtime_ns INTEGER NOT NULL,
     state TEXT NOT NULL,
     hash TEXT,
-    tags_version INTEGER NOT NULL DEFAULT 0
+    tags_version INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'folder'
+);
+CREATE TABLE IF NOT EXISTS vault_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    kdf TEXT NOT NULL,
+    kdf_params TEXT NOT NULL,
+    salt BLOB NOT NULL,
+    verifier_nonce BLOB NOT NULL,
+    verifier_ct BLOB NOT NULL,
+    auto_lock_hours INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS email_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    password_nonce BLOB NOT NULL,
+    password_ct BLOB NOT NULL,
+    folders_json TEXT,
+    lookback_years INTEGER NOT NULL DEFAULT 2,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    backfill_done INTEGER NOT NULL DEFAULT 0,
+    last_sync_at TEXT,
+    last_sync_status TEXT,
+    last_sync_error TEXT,
+    last_imported_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS email_folder_state (
+    account_id INTEGER NOT NULL,
+    folder TEXT NOT NULL,
+    uidvalidity INTEGER NOT NULL,
+    last_uid INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, folder)
+);
+CREATE TABLE IF NOT EXISTS document_email_meta (
+    doc_id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL,
+    folder TEXT NOT NULL,
+    uid INTEGER NOT NULL,
+    message_id TEXT,
+    sender TEXT,
+    subject TEXT,
+    email_date TEXT,
+    original_filename TEXT,
+    imported_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS email_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    exclusion_patterns_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tags (
     slug TEXT PRIMARY KEY,
@@ -80,6 +136,8 @@ def create(database: Path) -> None:
             db.execute("ALTER TABLE documents ADD COLUMN hash TEXT")
         if "tags_version" not in columns:
             db.execute("ALTER TABLE documents ADD COLUMN tags_version INTEGER NOT NULL DEFAULT 0")
+        if "source" not in columns:
+            db.execute("ALTER TABLE documents ADD COLUMN source TEXT NOT NULL DEFAULT 'folder'")
         seed_builtin_tags(db)
 
 
@@ -96,6 +154,7 @@ def store(
     mtime_ns: int,
     pages: list[str] | None,
     content: str | None = None,
+    source: str = "folder",
 ) -> int:
     """Add or replace one document. pages is None if it could not be read.
 
@@ -109,10 +168,12 @@ def store(
     else:
         state = "no text"
     doc_id = db.execute(
-        "INSERT INTO documents (path, size, mtime_ns, state, hash) VALUES (?, ?, ?, ?, ?) "
+        "INSERT INTO documents (path, size, mtime_ns, state, hash, source) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (path) DO UPDATE SET size = excluded.size, "
-        "mtime_ns = excluded.mtime_ns, state = excluded.state, hash = excluded.hash RETURNING id",
-        (path, size, mtime_ns, state, content),
+        "mtime_ns = excluded.mtime_ns, state = excluded.state, "
+        "hash = excluded.hash, source = excluded.source RETURNING id",
+        (path, size, mtime_ns, state, content, source),
     ).fetchone()[0]
     _clear_text(db, doc_id)
     for number, text in enumerate(texts[: PAGES_PER_DOC - 1], start=1):
@@ -134,6 +195,7 @@ def store(
 def remove(db: sqlite3.Connection, doc_id: int) -> None:
     _clear_text(db, doc_id)
     db.execute("DELETE FROM document_tags WHERE doc_id = ?", (doc_id,))
+    db.execute("DELETE FROM document_email_meta WHERE doc_id = ?", (doc_id,))
     db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
 
 
@@ -285,7 +347,10 @@ class Scanner:
         found, errors = find_pdfs(self.root)
         removed = False
         with connect(self.database) as db:
-            known = {row["path"]: row for row in db.execute("SELECT * FROM documents")}
+            known = {
+                row["path"]: row
+                for row in db.execute("SELECT * FROM documents WHERE source = 'folder'")
+            }
             # A folder that could not be listed must not empty the index.
             if errors:
                 log.warning("%d folders or files could not be read", len(errors))

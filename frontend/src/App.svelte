@@ -10,6 +10,7 @@
     type BundleItem,
   } from './lib/bundle';
   import Icon from './lib/Icon.svelte';
+  import EmailModal from './lib/EmailModal.svelte';
   import { date, language, monthName, t, type ScanError } from './lib/i18n';
   import {
     byDate,
@@ -54,6 +55,7 @@
     check: 'm3.2 8.4 3.1 3.1 6.5-6.8',
     chevron: 'm4 6 4 4 4-4',
     download: 'M8 2v8M4.8 7 8 10.2 11.2 7M2.8 13.5h10.4',
+    mail: 'M2.4 4.2h11.2a1 1 0 0 1 1 1v5.6a1 1 0 0 1-1 1H2.4a1 1 0 0 1-1-1V5.2a1 1 0 0 1 1-1Zm0 .5L8 8.6l5.6-3.9',
   };
   const themes: [Theme, string][] = [
     [
@@ -84,6 +86,8 @@
   let bundleOpen = $state(false);
   let bundling = $state(false);
   let bundleError = $state('');
+  let emailOpen = $state(false);
+  let vaultUnlocked = $state(false);
   let scan = $state({
     running: false,
     done: 0,
@@ -375,6 +379,13 @@
       tagPickerOpen = false;
       return;
     }
+    if (emailOpen) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        emailOpen = false;
+      }
+      return;
+    }
     if (bundleOpen && event.key === 'Escape') {
       event.preventDefault();
       bundleOpen = false;
@@ -413,6 +424,11 @@
     void load();
     void loadTags();
     void poll();
+    void json<{ unlocked: boolean }>('/api/email/vault')
+      .then((status) => {
+        vaultUnlocked = status.unlocked;
+      })
+      .catch(() => {});
     return () => {
       mounted = false;
       pollId += 1;
@@ -651,6 +667,20 @@
             {/if}
           </div>
         {/if}
+        <button
+          type="button"
+          class={['button', 'mail-btn', { unlocked: vaultUnlocked }]}
+          title={t.email.open}
+          aria-label={t.email.open}
+          onclick={() => {
+            emailOpen = true;
+            bundleOpen = false;
+            tagPickerOpen = false;
+          }}
+        >
+          <Icon path={icons.mail} />
+          <span class={['vault-dot', { unlocked: vaultUnlocked }]} aria-hidden="true"></span>
+        </button>
         <fieldset class="theme" aria-label={t.appearance}>
           {#each themes as [value, path] (value)}
             <label title={t.themes[value]}>
@@ -791,3 +821,10 @@
     </button>
   {/if}
 </main>
+
+<EmailModal
+  open={emailOpen}
+  onclose={() => (emailOpen = false)}
+  onsynced={() => void poll('GET')}
+  onvaultchange={(unlocked) => (vaultUnlocked = unlocked)}
+/>
