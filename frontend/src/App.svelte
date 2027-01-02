@@ -31,6 +31,7 @@
     type Theme,
   } from './lib/logic';
   import { Preview, type ViewState } from './lib/pdf';
+  import { deriveSpinnerView, type ModalSection } from './lib/sidebar';
   import {
     activeSlashToken,
     applySlashTag,
@@ -55,7 +56,10 @@
     check: 'm3.2 8.4 3.1 3.1 6.5-6.8',
     chevron: 'm4 6 4 4 4-4',
     download: 'M8 2v8M4.8 7 8 10.2 11.2 7M2.8 13.5h10.4',
+    upload: 'M8 12.8V3.4M4.4 7 8 3.4 11.6 7M3.2 13.8h9.6',
     mail: 'M2.4 4.2h11.2a1 1 0 0 1 1 1v5.6a1 1 0 0 1-1 1H2.4a1 1 0 0 1-1-1V5.2a1 1 0 0 1 1-1Zm0 .5L8 8.6l5.6-3.9',
+    lockClosed: 'M4.8 7V5.2a3.2 3.2 0 0 1 6.4 0V7M3.8 7h8.4a1 1 0 0 1 1 1v4.6a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z',
+    lockOpen: 'M4.8 7V5.2a3.2 3.2 0 0 1 6.1-.9M3.8 7h8.4a1 1 0 0 1 1 1v4.6a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z',
   };
   const themes: [Theme, string][] = [
     [
@@ -87,7 +91,16 @@
   let bundling = $state(false);
   let bundleError = $state('');
   let emailOpen = $state(false);
+  let modalSection = $state<ModalSection>('mail');
   let vaultUnlocked = $state(false);
+  let emailSyncRunning = $state(false);
+  let emailSyncError = $state<string | null>(null);
+  let uploading = $state(false);
+  let uploadDone = $state(0);
+  let uploadTotal = $state(0);
+  let uploadNote = $state('');
+  let uploadError = $state('');
+  let uploadNoteTimer: ReturnType<typeof setTimeout> | undefined;
   let scan = $state({
     running: false,
     done: 0,
@@ -101,6 +114,7 @@
   let holeSeed = $state(nextSeed(0));
 
   let search: HTMLInputElement;
+  let uploadInput: HTMLInputElement;
   let list: HTMLDivElement;
   let pages: HTMLDivElement;
   let preview: Preview | undefined = $state.raw();
@@ -120,6 +134,31 @@
   const availableToAdd = $derived(
     current ? allTags.filter((tag) => !current.tags.includes(tag.slug)) : [],
   );
+  const spinnerView = $derived(
+    deriveSpinnerView({
+      uploading,
+      uploadDone,
+      uploadTotal,
+      uploadError,
+      scanRunning: scan.running,
+      scanDone: scan.done,
+      scanTotal: scan.total,
+      scanError: scan.error,
+      emailRunning: emailSyncRunning,
+      emailError: emailSyncError,
+    }),
+  );
+  const statusLabel = $derived.by(() => {
+    if (spinnerView.kind === 'upload') return t.actions.uploading(uploadDone, uploadTotal);
+    if (spinnerView.kind === 'scan') return t.scanning(scan.done, scan.total);
+    if (spinnerView.kind === 'email') return t.actions.statusEmailSync;
+    if (spinnerView.kind === 'error') {
+      const detail =
+        uploadError || (scan.error ? t.scanErrors[scan.error] : '') || emailSyncError || '';
+      return t.actions.statusError(detail);
+    }
+    return t.actions.statusIdle;
+  });
   /** Which years and months of the tree are open, by key. */
   const open = $state<Record<string, boolean>>({});
 
@@ -312,6 +351,73 @@
     typed();
   }
 
+  function openEmailModal(section: ModalSection): void {
+    modalSection = section;
+    emailOpen = true;
+    bundleOpen = false;
+    tagPickerOpen = false;
+  }
+
+  function handleSpinnerClick(): void {
+    if (spinnerView.action === 'open-mail') {
+      openEmailModal('mail');
+    } else if (spinnerView.action === 'rescan') {
+      uploadError = '';
+      void poll('POST');
+    }
+  }
+
+  async function handleUploadFiles(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    if (!files.length || uploading) return;
+    input.value = '';
+    clearTimeout(uploadNoteTimer);
+    uploading = true;
+    uploadDone = 0;
+    uploadTotal = files.length;
+    uploadNote = '';
+    uploadError = '';
+    let imported = 0;
+    let duplicates = 0;
+    let rejected = 0;
+    try {
+      for (const file of files) {
+        const response = await fetch(
+          `/api/documents/upload?filename=${encodeURIComponent(file.name)}&modified=${file.lastModified}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': file.type || 'application/pdf' },
+            body: file,
+          },
+        );
+        if (!response.ok) throw new Error(`${response.status}`);
+        const res = (await response.json()) as {
+          imported: number;
+          duplicates: number;
+          rejected: number;
+        };
+        imported += res.imported;
+        duplicates += res.duplicates;
+        rejected += res.rejected;
+        uploadDone += 1;
+      }
+      uploadNote = t.actions.uploadDone(imported, duplicates, rejected);
+      uploadNoteTimer = setTimeout(() => {
+        uploadNote = '';
+      }, 6000);
+    } catch {
+      uploadError = t.actions.uploadFailed;
+    } finally {
+      uploading = false;
+      if (imported > 0) {
+        await load();
+        void loadTags();
+        void poll('GET');
+      }
+    }
+  }
+
   let polling: ReturnType<typeof setTimeout> | undefined;
   let pollId = 0;
   let mounted = true;
@@ -327,12 +433,32 @@
         await load();
         void loadTags();
       }
+      if (method === 'GET') {
+        const [nextEmail, nextVault] = await Promise.all([
+          json<{ running: boolean; errors: string[] }>('/api/email/sync').catch(() => null),
+          json<{ unlocked: boolean }>('/api/email/vault').catch(() => null),
+        ]);
+        if (mine !== pollId) return;
+        if (nextVault) vaultUnlocked = nextVault.unlocked;
+        if (nextEmail) {
+          const wasEmailRunning = emailSyncRunning;
+          emailSyncRunning = nextEmail.running;
+          emailSyncError = nextEmail.errors.length ? nextEmail.errors[0] : null;
+          if (wasEmailRunning && !nextEmail.running) {
+            await load();
+            void loadTags();
+          }
+        }
+      }
     } catch {
       if (mine !== pollId) return;
       failure = t.noAnswer;
     }
     if (mine === pollId && mounted) {
-      polling = setTimeout(() => void poll(), scan.running ? 500 : IDLE_POLL);
+      polling = setTimeout(
+        () => void poll(),
+        scan.running ? 500 : emailSyncRunning ? 2000 : IDLE_POLL,
+      );
     }
   }
 
@@ -424,16 +550,12 @@
     void load();
     void loadTags();
     void poll();
-    void json<{ unlocked: boolean }>('/api/email/vault')
-      .then((status) => {
-        vaultUnlocked = status.unlocked;
-      })
-      .catch(() => {});
     return () => {
       mounted = false;
       pollId += 1;
       clearTimeout(polling);
       clearTimeout(typing);
+      clearTimeout(uploadNoteTimer);
       preview?.destroy();
     };
   });
@@ -506,6 +628,8 @@
       </div>
     </div>
     {#if scan.error}<p class="note" role="alert">{t.scanErrors[scan.error]}</p>{/if}
+    {#if uploadError}<p class="note note-error" role="alert">{uploadError}</p>{/if}
+    {#if uploadNote}<p class="note" role="status">{uploadNote}</p>{/if}
     {#if ignored.length}
       <p class="note" role="status">{t.ignored} {ignored.join(', ')}</p>
     {/if}
@@ -538,17 +662,61 @@
       <span><kbd>←→</kbd>{t.keyDocument}</span><span><kbd>↑↓</kbd>{t.keyScroll}</span><span><kbd>/</kbd>{t.keySearch}</span>
     </div>
   </nav>
-  <div class="rescan-bar">
+  <div class="action-bar" role="toolbar" aria-label={t.actions.bar}>
+    <input
+      type="file"
+      accept=".pdf,application/pdf"
+      multiple
+      class="sr-only"
+      tabindex="-1"
+      aria-hidden="true"
+      bind:this={uploadInput}
+      onchange={(event) => void handleUploadFiles(event)}
+    />
     <button
-      class={['button', 'rescan', { running: scan.running }]}
+      class="button action-btn"
       type="button"
-      disabled={scan.running}
-      onclick={() => void poll('POST')}
+      title={uploading ? t.actions.uploading(uploadDone, uploadTotal) : t.actions.upload}
+      aria-label={uploading ? t.actions.uploading(uploadDone, uploadTotal) : t.actions.upload}
+      disabled={uploading}
+      onclick={() => uploadInput.click()}
+    >
+      <Icon path={icons.upload} />
+    </button>
+    <button
+      class={['button', 'action-btn', { busy: emailSyncRunning }]}
+      type="button"
+      title={t.actions.mail}
+      aria-label={t.actions.mail}
+      onclick={() => openEmailModal('mail')}
+    >
+      <Icon path={icons.mail} />
+    </button>
+    <button
+      class={['button', 'action-btn', { unlocked: vaultUnlocked }]}
+      type="button"
+      title={vaultUnlocked ? t.actions.vaultUnlocked : t.actions.vaultLocked}
+      aria-label={vaultUnlocked ? t.actions.vaultUnlocked : t.actions.vaultLocked}
+      onclick={() => openEmailModal('vault')}
+    >
+      <Icon path={vaultUnlocked ? icons.lockOpen : icons.lockClosed} />
+    </button>
+    <button
+      class={[
+        'button',
+        'action-btn',
+        'status-btn',
+        { spinning: spinnerView.state === 'busy', warn: spinnerView.state === 'error' },
+      ]}
+      type="button"
+      title={statusLabel}
+      aria-label={statusLabel}
+      aria-busy={spinnerView.state === 'busy'}
+      disabled={spinnerView.action === 'none'}
+      onclick={handleSpinnerClick}
     >
       <Icon path={icons.rescan} />
-      <span role="status">
-        {scan.running ? t.scanning(scan.done, scan.total) : t.rescanFolder}
-      </span>
+      <span class="sr-only" role="status">{statusLabel}</span>
     </button>
   </div>
 </div>
@@ -667,20 +835,6 @@
             {/if}
           </div>
         {/if}
-        <button
-          type="button"
-          class={['button', 'mail-btn', { unlocked: vaultUnlocked }]}
-          title={t.email.open}
-          aria-label={t.email.open}
-          onclick={() => {
-            emailOpen = true;
-            bundleOpen = false;
-            tagPickerOpen = false;
-          }}
-        >
-          <Icon path={icons.mail} />
-          <span class={['vault-dot', { unlocked: vaultUnlocked }]} aria-hidden="true"></span>
-        </button>
         <fieldset class="theme" aria-label={t.appearance}>
           {#each themes as [value, path] (value)}
             <label title={t.themes[value]}>
@@ -824,7 +978,12 @@
 
 <EmailModal
   open={emailOpen}
+  section={modalSection}
   onclose={() => (emailOpen = false)}
   onsynced={() => void poll('GET')}
   onvaultchange={(unlocked) => (vaultUnlocked = unlocked)}
+  onsyncstate={(running, err) => {
+    emailSyncRunning = running;
+    emailSyncError = err;
+  }}
 />

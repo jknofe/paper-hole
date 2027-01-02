@@ -48,6 +48,28 @@ const en = {
     folders: 'Some folders could not be read.',
     documents: 'Some documents could not be indexed.',
   },
+  actions: {
+    bar: 'Document actions',
+    upload: 'Import PDF',
+    uploading: (done: number, total: number) =>
+      total > 1 ? `Importing ${done} / ${total}…` : 'Importing PDF…',
+    uploadDone: (imported: number, duplicates: number, rejected: number) => {
+      const parts = [`${imported} imported`];
+      if (duplicates) parts.push(`${duplicates} duplicate${duplicates === 1 ? '' : 's'}`);
+      if (rejected) parts.push(`${rejected} rejected`);
+      return parts.join(', ');
+    },
+    uploadFailed: 'PDF import failed.',
+    mail: 'Email import & sync log',
+    vaultUnlocked: 'Credential vault (unlocked)',
+    vaultLocked: 'Credential vault (locked)',
+    unlockVault: 'Unlock vault',
+    statusIdle: 'Idle — click to rescan folder',
+    statusEmailSync: 'Syncing email — click for live log',
+    statusError: (detail: string) => `Attention: ${detail} — click to rescan`,
+    tabMail: 'Email',
+    tabVault: 'Vault',
+  },
   email: {
     open: 'Email import & vault',
     title: 'Email import',
@@ -170,6 +192,28 @@ const de: Texts = {
     'no folder': 'Der PDF-Ordner ist nicht verfügbar.',
     folders: 'Einige Ordner konnten nicht gelesen werden.',
     documents: 'Einige Dokumente konnten nicht eingelesen werden.',
+  },
+  actions: {
+    bar: 'Dokument-Aktionen',
+    upload: 'PDF importieren',
+    uploading: (done, total) =>
+      total > 1 ? `Importiere ${done} / ${total}…` : 'Importiere PDF…',
+    uploadDone: (imported, duplicates, rejected) => {
+      const parts = [`${imported} importiert`];
+      if (duplicates) parts.push(`${duplicates} Duplikat${duplicates === 1 ? '' : 'e'}`);
+      if (rejected) parts.push(`${rejected} abgelehnt`);
+      return parts.join(', ');
+    },
+    uploadFailed: 'PDF-Import fehlgeschlagen.',
+    mail: 'E-Mail-Import & Sync-Log',
+    vaultUnlocked: 'Zugangsdaten-Tresor (entsperrt)',
+    vaultLocked: 'Zugangsdaten-Tresor (gesperrt)',
+    unlockVault: 'Tresor entsperren',
+    statusIdle: 'Bereit — klicken zum Neu-Einlesen',
+    statusEmailSync: 'E-Mail-Sync läuft — klicken für Live-Log',
+    statusError: (detail) => `Hinweis: ${detail} — klicken zum Neu-Einlesen`,
+    tabMail: 'E-Mail',
+    tabVault: 'Tresor',
   },
   email: {
     open: 'E-Mail-Import & Tresor',

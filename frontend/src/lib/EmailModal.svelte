@@ -18,15 +18,42 @@
     type VaultStatus,
   } from './email';
   import { t } from './i18n';
+  import type { ModalSection } from './sidebar';
 
   interface Props {
     open: boolean;
+    section?: ModalSection;
     onclose: () => void;
     onsynced: () => void;
     onvaultchange: (unlocked: boolean) => void;
+    onsyncstate?: (running: boolean, error: string | null) => void;
   }
 
-  let { open, onclose, onsynced, onvaultchange }: Props = $props();
+  let {
+    open,
+    section = 'mail',
+    onclose,
+    onsynced,
+    onvaultchange,
+    onsyncstate,
+  }: Props = $props();
+
+  let activeSection = $state<ModalSection>('mail');
+
+  $effect(() => {
+    if (open) {
+      activeSection = section;
+    }
+  });
+
+  $effect(() => {
+    if (syncStatus) {
+      onsyncstate?.(
+        syncStatus.running,
+        syncStatus.errors.length ? syncStatus.errors[0] : null,
+      );
+    }
+  });
 
   const closeIcon = 'm4 4 8 8M12 4l-8 8';
   const lockOptions: (number | null)[] = [null, 24, 72, 168];
@@ -624,7 +651,29 @@
   <div class="modal-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="email-modal-title">
       <div class="modal-head">
-        <h2 id="email-modal-title">{t.email.title}</h2>
+        <div class="modal-head-left">
+          <h2 id="email-modal-title">{activeSection === 'vault' ? t.email.vault : t.email.title}</h2>
+          <div class="modal-tabs" role="tablist" aria-label={t.email.title}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSection === 'mail'}
+              class={['modal-tab', { active: activeSection === 'mail' }]}
+              onclick={() => (activeSection = 'mail')}
+            >
+              {t.actions.tabMail}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSection === 'vault'}
+              class={['modal-tab', { active: activeSection === 'vault' }]}
+              onclick={() => (activeSection = 'vault')}
+            >
+              {t.actions.tabVault}
+            </button>
+          </div>
+        </div>
         <button type="button" class="round" aria-label={t.email.close} onclick={onclose}>
           <Icon path={closeIcon} />
         </button>
@@ -634,6 +683,7 @@
         {#if error}<p class="modal-alert error" role="alert">{error}</p>{/if}
         {#if notice}<p class="modal-alert ok" role="status">{notice}</p>{/if}
 
+        {#if activeSection === 'vault'}
         <div class="modal-card">
           <div class="modal-row-between">
             <h3>{t.email.vault}</h3>
@@ -782,7 +832,17 @@
             {/if}
           {/if}
         </div>
+        {/if}
 
+        {#if activeSection === 'mail'}
+        {#if !vault.unlocked}
+          <div class="modal-alert warn modal-row-between">
+            <span>{t.email.vaultLockedHint}</span>
+            <button type="button" class="button" onclick={() => (activeSection = 'vault')}>
+              {t.actions.unlockVault}
+            </button>
+          </div>
+        {/if}
         <div class="modal-card">
           <div class="modal-row-between">
             <h3>{t.email.accounts}</h3>
@@ -1107,6 +1167,7 @@
             </button>
           </div>
         </details>
+        {/if}
       </div>
     </div>
   </div>

@@ -17,6 +17,7 @@ from .imap_client import ImapError
 from .index import Scanner, connect
 from .search import active_documents, search
 from .tags import add_manual_tag, list_tags, remove_tag
+from .upload import UploadTooLargeError, receive_uploads
 from .vault import (
     CredentialVault,
     InvalidMasterPasswordError,
@@ -123,6 +124,8 @@ def create_app(
 ) -> FastAPI:
     scanner = Scanner(root, data, interval=scan_interval)
     email_root = (data / "email_pdfs").resolve()
+    upload_root = (data / "uploaded_pdfs").resolve()
+    upload_root.mkdir(parents=True, exist_ok=True)
     vault = CredentialVault(scanner.database)
     email_sync = EmailSyncService(
         scanner.database,
@@ -158,21 +161,48 @@ def create_app(
         return response
 
     def pdf_of(doc_id: int) -> Path:
+        roots = {
+            "folder": root.resolve(),
+            "email": email_root,
+            "upload": upload_root,
+        }
         with connect(scanner.database) as db:
             row = db.execute(
                 "SELECT path, source FROM documents WHERE id = ?", (doc_id,)
             ).fetchone()
         if row:
-            base = email_root if row["source"] == "email" else root.resolve()
-            pdf = (base / row["path"]).resolve()
-            if pdf.is_relative_to(base) and pdf.is_file():
-                return pdf
+            base = roots.get(row["source"])
+            if base is not None:
+                pdf = (base / row["path"]).resolve()
+                if pdf.is_relative_to(base) and pdf.is_file():
+                    return pdf
         raise HTTPException(404)
 
     @app.get("/api/documents")
     def documents(q: str = "") -> dict:
         with connect(scanner.database) as db:
             return search(db, q[:MAX_QUERY])
+
+    @app.post("/api/documents/upload")
+    async def upload_documents(
+        request: Request,
+        filename: str = "",
+        modified: int | None = None,
+    ) -> dict:
+        try:
+            return await receive_uploads(
+                request,
+                filename=filename,
+                modified=modified,
+                database=scanner.database,
+                upload_root=upload_root,
+                thumbs_dir=scanner.thumbs,
+                scanner=scanner,
+            )
+        except UploadTooLargeError:
+            raise HTTPException(413, detail="file too large") from None
+        except ValueError as exc:
+            raise HTTPException(400, detail=str(exc)) from None
 
     @app.get("/api/documents/{doc_id}/file")
     def document(doc_id: int, download: bool = False) -> FileResponse:
