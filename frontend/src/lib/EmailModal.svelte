@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import {
+    APP_PASSWORD_URLS,
     formatAutoLock,
     formatLines,
     parseLines,
@@ -635,10 +636,34 @@
                     <span>{t.email.username}</span>
                     <input type="text" required autocomplete="off" bind:value={username} />
                   </label>
-                  <label>
-                    <span>{t.email.appPassword}</span>
-                    <input type="password" required autocomplete="off" bind:value={appPassword} />
-                  </label>
+                  <div class="modal-field">
+                    <label for="email-app-password">{t.email.appPassword}</label>
+                    <input
+                      id="email-app-password"
+                      type="password"
+                      required
+                      autocomplete="off"
+                      bind:value={appPassword}
+                    />
+                    <span class="field-links">
+                      {t.email.createAppPassword}
+                      <a
+                        href={APP_PASSWORD_URLS.gmail}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class={{ active: provider === 'gmail' }}
+                        title={t.email.googleAppPassword}
+                      >Google ↗</a>
+                      ·
+                      <a
+                        href={APP_PASSWORD_URLS.icloud}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class={{ active: provider === 'icloud' }}
+                        title={t.email.appleAppPassword}
+                      >Apple ↗</a>
+                    </span>
+                  </div>
                   <label>
                     <span>{t.email.lookbackYears}</span>
                     <input type="number" min="1" max="20" required bind:value={lookbackYears} />

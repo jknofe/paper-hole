@@ -378,9 +378,13 @@ body:has(.viewer.full) { grid-template-columns: minmax(0, 1fr); }
 }
 .modal-form { display: flex; flex-direction: column; gap: 10px; }
 .modal-form.nested { padding-top: 10px; border-top: 1px solid var(--line); }
-.modal-form label, .inline-select {
+.modal-form label, .modal-field, .inline-select {
   display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted);
 }
+.field-links { font-size: 11px; color: var(--muted); }
+.field-links a { color: var(--match-95); text-decoration: none; font-weight: 500; }
+.field-links a:hover { text-decoration: underline; }
+.field-links a.active { font-weight: 700; text-decoration: underline; }
 .inline-select { flex-direction: row; align-items: center; gap: 8px; }
 .modal-form input, .modal-form select, .modal-form textarea, .inline-select select, .modal-card textarea {
   font: inherit; font-size: 13px; color: var(--text); background: var(--selected);

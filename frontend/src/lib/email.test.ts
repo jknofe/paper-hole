@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatAutoLock, formatLines, parseLines, providerDefaults } from './email';
+import { APP_PASSWORD_URLS, formatAutoLock, formatLines, parseLines, providerDefaults } from './email';
 
 describe('email helpers', () => {
   it('returns preset endpoints for each provider', () => {
@@ -22,5 +22,10 @@ describe('email helpers', () => {
     expect(formatAutoLock(null, 'Until restart')).toBe('Until restart');
     expect(formatAutoLock(24, 'Until restart')).toBe('24h');
     expect(formatAutoLock(72, 'Until restart')).toBe('72h (3d)');
+  });
+
+  it('exposes official app-password URLs for Google and Apple', () => {
+    expect(APP_PASSWORD_URLS.gmail).toBe('https://myaccount.google.com/apppasswords');
+    expect(APP_PASSWORD_URLS.icloud).toBe('https://account.apple.com/account/manage');
   });
 });

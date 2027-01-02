@@ -2,6 +2,11 @@
 
 export type EmailProvider = 'gmail' | 'icloud' | 'custom';
 
+export const APP_PASSWORD_URLS = {
+  gmail: 'https://myaccount.google.com/apppasswords',
+  icloud: 'https://account.apple.com/account/manage',
+} as const;
+
 export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;
