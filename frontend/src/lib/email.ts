@@ -29,6 +29,7 @@ export interface EmailAccount {
   last_sync_status: string | null;
   last_sync_error: string | null;
   last_imported_count: number;
+  total_imported_count: number;
   has_password: boolean;
   created_at: number;
 }
@@ -42,6 +43,10 @@ export interface EmailSyncStatus {
   duplicates: number;
   skipped: number;
   uidvalidity_resets: number;
+  current_account_id: number | null;
+  current_folder: string | null;
+  folder_checked: number;
+  folder_total: number;
   errors: string[];
   sync_interval_seconds: number;
 }

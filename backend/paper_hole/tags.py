@@ -19,6 +19,15 @@ CHUNK_SIZE = 500
 
 
 @dataclass(frozen=True)
+class BuiltinTag:
+    slug: str
+    label_de: str
+    label_en: str
+    color: str
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class TagRule:
     slug: str
     label_de: str
@@ -28,6 +37,24 @@ class TagRule:
     strong: tuple[str, ...]
     medium: tuple[str, ...]
     providers: tuple[str, ...] = ()
+
+
+EMAIL_PROVIDER_TAGS: dict[str, BuiltinTag] = {
+    "gmail": BuiltinTag(
+        slug="google-mail",
+        label_de="Google Mail",
+        label_en="Google Mail",
+        color="rose",
+        aliases=("gmail",),
+    ),
+    "icloud": BuiltinTag(
+        slug="icloud-mail",
+        label_de="iCloud Mail",
+        label_en="iCloud Mail",
+        color="sky",
+        aliases=("icloud", "apple-mail"),
+    ),
+}
 
 
 def _compile(terms: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
@@ -661,12 +688,12 @@ _COMPILED_RULES: tuple[
 )
 
 _ALIASES: dict[str, str] = {}
-for _rule in BUILTIN_RULES:
-    _ALIASES[fold(_rule.slug)] = _rule.slug
-    _ALIASES[fold(_rule.label_de)] = _rule.slug
-    _ALIASES[fold(_rule.label_en)] = _rule.slug
-    for _alias in _rule.aliases:
-        _ALIASES[fold(_alias)] = _rule.slug
+for _item in (*BUILTIN_RULES, *EMAIL_PROVIDER_TAGS.values()):
+    _ALIASES[fold(_item.slug)] = _item.slug
+    _ALIASES[fold(_item.label_de)] = _item.slug
+    _ALIASES[fold(_item.label_en)] = _item.slug
+    for _alias in _item.aliases:
+        _ALIASES[fold(_alias)] = _item.slug
 
 
 def classify(path: str, pages: list[str]) -> set[str]:
@@ -719,8 +746,81 @@ def seed_builtin_tags(db: sqlite3.Connection) -> None:
         "ON CONFLICT (slug) DO UPDATE SET "
         "label_de = excluded.label_de, label_en = excluded.label_en, "
         "color = excluded.color, builtin = 1",
-        [(rule.slug, rule.label_de, rule.label_en, rule.color) for rule in BUILTIN_RULES],
+        [
+            (item.slug, item.label_de, item.label_en, item.color)
+            for item in (*BUILTIN_RULES, *EMAIL_PROVIDER_TAGS.values())
+        ],
     )
+
+
+def provider_tag_slug(provider: str) -> str | None:
+    """Return the built-in tag slug for an email provider, or None for custom IMAP."""
+    tag = EMAIL_PROVIDER_TAGS.get(provider.strip().lower())
+    return tag.slug if tag is not None else None
+
+
+def apply_provider_tag(db: sqlite3.Connection, doc_id: int, provider: str) -> bool:
+    """Attach an email provider tag with source='provider', honoring removed overrides."""
+    slug = provider_tag_slug(provider)
+    if slug is None:
+        return False
+    cur = db.execute(
+        "INSERT OR IGNORE INTO document_tags (doc_id, tag, source) VALUES (?, ?, 'provider')",
+        (doc_id, slug),
+    )
+    return cur.rowcount > 0
+
+
+def backfill_email_provider_tags(db: sqlite3.Connection) -> int:
+    """Tag existing email-imported documents with their provider tag if not yet tagged/removed."""
+    cur = db.execute(
+        "INSERT OR IGNORE INTO document_tags (doc_id, tag, source) "
+        "SELECT m.doc_id, "
+        "       CASE LOWER(a.provider) "
+        "           WHEN 'gmail' THEN 'google-mail' "
+        "           WHEN 'icloud' THEN 'icloud-mail' "
+        "       END, "
+        "       'provider' "
+        "FROM document_email_meta m "
+        "JOIN email_accounts a ON a.id = m.account_id "
+        "JOIN documents d ON d.id = m.doc_id "
+        "WHERE LOWER(a.provider) IN ('gmail', 'icloud')"
+    )
+    return max(0, cur.rowcount)
+
+
+def sync_account_provider_tags(db: sqlite3.Connection, account_id: int, provider: str) -> bool:
+    """Update source='provider' tags for an account's docs after a provider change.
+
+    Preserves 'manual' and 'removed' rows. Returns True if any tag row changed.
+    """
+    next_slug = provider_tag_slug(provider)
+    all_slugs = tuple(tag.slug for tag in EMAIL_PROVIDER_TAGS.values())
+    placeholders = ",".join("?" * len(all_slugs))
+    if next_slug is None:
+        deleted = db.execute(
+            "DELETE FROM document_tags "
+            f"WHERE source = 'provider' AND tag IN ({placeholders}) "
+            "AND doc_id IN (SELECT doc_id FROM document_email_meta WHERE account_id = ?)",
+            (*all_slugs, account_id),
+        ).rowcount
+        return deleted > 0
+
+    deleted = db.execute(
+        "DELETE FROM document_tags "
+        f"WHERE source = 'provider' AND tag IN ({placeholders}) AND tag != ? "
+        "AND doc_id IN (SELECT doc_id FROM document_email_meta WHERE account_id = ?)",
+        (*all_slugs, next_slug, account_id),
+    ).rowcount
+    inserted = db.execute(
+        "INSERT OR IGNORE INTO document_tags (doc_id, tag, source) "
+        "SELECT m.doc_id, ?, 'provider' "
+        "FROM document_email_meta m "
+        "JOIN documents d ON d.id = m.doc_id "
+        "WHERE m.account_id = ?",
+        (next_slug, account_id),
+    ).rowcount
+    return (deleted + inserted) > 0
 
 
 def apply_auto_tags(db: sqlite3.Connection, doc_id: int, slugs: set[str]) -> bool:

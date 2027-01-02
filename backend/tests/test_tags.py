@@ -52,6 +52,7 @@ def test_builtin_rules_match_common_document_types(path, text, expected):
 
 def test_false_positive_guards_and_multi_tag():
     assert classify("notes.pdf", ["Please send to my iban soon"]) == set()
+    assert classify("gmail_icloud.pdf", ["Forwarded from Gmail and iCloud Mail"]) == set()
     assert (
         classify(
             "letter.pdf",

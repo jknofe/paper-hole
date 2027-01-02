@@ -14,6 +14,7 @@ from paper_hole import index
 from paper_hole.api import create_app
 from paper_hole.email_sync import EmailSyncService
 from paper_hole.imap_client import parse_list_line, resolve_folders
+from paper_hole.search import search
 from paper_hole.vault import CredentialVault, VaultLockedError
 
 TEST_KDF = {"n": 1024, "r": 8, "p": 1, "dklen": 32}
@@ -174,6 +175,7 @@ def test_sync_lifecycle_security_uidvalidity_and_deduplication(tmp_path, poppler
     invoice_pdf = b"%PDF-1.4\nRechnungsnummer 99 Gesamtbetrag 49 EUR"
     second_pdf = b"%PDF-1.4\nSteuerbescheid Einkommensteuer 2026"
     duplicate_pdf = b"%PDF-1.4\nKontoauszug Sparkasse 2026"
+    icloud_pdf = b"%PDF-1.4\nVersicherungsschein Police Nr 42"
     agb_pdf = b"%PDF-1.4\nAllgemeine Geschaeftsbedingungen"
 
     gmail_mailboxes = {
@@ -192,6 +194,7 @@ def test_sync_lifecycle_security_uidvalidity_and_deduplication(tmp_path, poppler
             50,
             {
                 10: _make_msg("Kontoauszug_copy.pdf", duplicate_pdf, message_id="<bank2@test>"),
+                11: _make_msg("Police_42.pdf", icloud_pdf, message_id="<ins1@test>"),
             },
         ),
         "Archive": (51, {}),
@@ -259,10 +262,10 @@ def test_sync_lifecycle_security_uidvalidity_and_deduplication(tmp_path, poppler
         trigger_backfill=False,
     )
 
-    # First sync: imports invoice_pdf and duplicate_pdf, skips existing_pdf (dup) & AGB (excluded).
+    # First sync: imports invoice_pdf, duplicate_pdf, icloud_pdf; skips existing_pdf & AGB.
     res1 = service.sync_all(trigger="manual")
     assert res1["status"] == "ok"
-    assert res1["imported"] == 2
+    assert res1["imported"] == 3
     assert res1["duplicates"] == 2  # existing_pdf in folder + duplicate_pdf in iCloud
     assert res1["skipped"] == 1
     assert res1["uidvalidity_resets"] == 0
@@ -286,7 +289,7 @@ def test_sync_lifecycle_security_uidvalidity_and_deduplication(tmp_path, poppler
         meta_rows = {
             row["original_filename"]: row for row in db.execute("SELECT * FROM document_email_meta")
         }
-        assert set(meta_rows) == {"Rechnung_99.pdf", "Kontoauszug.pdf"}
+        assert set(meta_rows) == {"Rechnung_99.pdf", "Kontoauszug.pdf", "Police_42.pdf"}
         assert meta_rows["Rechnung_99.pdf"]["sender"] == "shop@example.test"
         assert meta_rows["Rechnung_99.pdf"]["subject"] == "Rechnung Nr. 42"
         assert meta_rows["Rechnung_99.pdf"]["account_id"] == acc_gmail["id"]
@@ -298,7 +301,27 @@ def test_sync_lifecycle_security_uidvalidity_and_deduplication(tmp_path, poppler
                 (meta_rows["Rechnung_99.pdf"]["doc_id"],),
             )
         }
-        assert "rechnung" in inv_tags
+        assert {"rechnung", "google-mail"} <= inv_tags
+        ins_tags = {
+            r["tag"]
+            for r in db.execute(
+                "SELECT tag FROM document_tags WHERE doc_id = ?",
+                (meta_rows["Police_42.pdf"]["doc_id"],),
+            )
+        }
+        assert {"versicherung", "icloud-mail"} <= ins_tags
+
+        assert {r["name"] for r in search(db, "/google-mail")["results"]} == {
+            "Rechnung_99.pdf",
+            "Kontoauszug.pdf",
+        }
+        assert {r["name"] for r in search(db, "/gmail")["results"]} == {
+            "Rechnung_99.pdf",
+            "Kontoauszug.pdf",
+        }
+        assert [r["name"] for r in search(db, "/icloud-mail")["results"]] == ["Police_42.pdf"]
+        assert [r["name"] for r in search(db, "/icloud")["results"]] == ["Police_42.pdf"]
+        assert [r["name"] for r in search(db, "/apple-mail")["results"]] == ["Police_42.pdf"]
 
     # Folder rescan must not remove email-imported documents.
     scanner.start()
@@ -313,13 +336,40 @@ def test_sync_lifecycle_security_uidvalidity_and_deduplication(tmp_path, poppler
     assert res2["imported"] == 0 and res2["duplicates"] == 0
     assert gmail_fakes[0].search_calls[0] == (None, "UID", "5:*")
     assert gmail_fakes[0].fetch_calls == []
+    # Cumulative total_imported_count stays 2 even when last_imported_count becomes 0.
+    gmail_after_noop = service.get_account(acc_gmail["id"])
+    assert gmail_after_noop["total_imported_count"] == 2
+    assert gmail_after_noop["last_imported_count"] == 0
 
-    # Add new message UID 5 -> fetched incrementally.
+    # Add new message UID 5 -> fetched incrementally and capture mid-sync progress fields.
     gmail_mailboxes["[Gmail]/All Mail"][1][5] = _make_msg(
         "Steuer_2026.pdf", second_pdf, message_id="<tax1@test>"
     )
-    res3 = service.sync_account(acc_gmail["id"], trigger="manual")
+    seen_progress = []
+    real_ingest = service._ingest_attachment
+
+    def tracking_ingest(*args, **kwargs):
+        seen_progress.append(service.status())
+        return real_ingest(*args, **kwargs)
+
+    service._ingest_attachment = tracking_ingest
+    try:
+        res3 = service.sync_account(acc_gmail["id"], trigger="manual")
+    finally:
+        service._ingest_attachment = real_ingest
     assert res3["imported"] == 1
+    assert seen_progress
+    assert seen_progress[0]["current_account_id"] == acc_gmail["id"]
+    assert seen_progress[0]["current_folder"] == "[Gmail]/All Mail"
+    assert seen_progress[0]["folder_total"] == 1
+    done_status = service.status()
+    assert done_status["current_account_id"] is None
+    assert done_status["current_folder"] is None
+    assert done_status["folder_checked"] == 0
+    assert done_status["folder_total"] == 0
+    gmail_after_uid5 = service.get_account(acc_gmail["id"])
+    assert gmail_after_uid5["total_imported_count"] == 3
+    assert gmail_after_uid5["last_imported_count"] == 1
 
     # UIDVALIDITY change triggers lookback fallback without duplicating existing docs.
     gmail_mailboxes["[Gmail]/All Mail"] = (
@@ -332,6 +382,15 @@ def test_sync_lifecycle_security_uidvalidity_and_deduplication(tmp_path, poppler
     assert res4["imported"] == 0
     assert res4["duplicates"] == 4
     assert "SINCE" in gmail_fakes[0].search_calls[0]
+
+    # Removing a document lowers total_imported_count accurately.
+    with index.connect(scanner.database) as db:
+        removed_doc = db.execute(
+            "SELECT doc_id FROM document_email_meta WHERE account_id = ? LIMIT 1",
+            (acc_gmail["id"],),
+        ).fetchone()["doc_id"]
+        index.remove(db, removed_doc)
+    assert service.get_account(acc_gmail["id"])["total_imported_count"] == 2
 
     # When vault is locked, scheduled sync skips cleanly with vault_locked status.
     vault.lock()
@@ -643,8 +702,10 @@ def test_sync_logs_stream_cursor_clear_and_no_secrets(tmp_path, poppler):
         assert "- Skipped AGB_2026.pdf (UID 2" in joined
         assert "= Duplicate Bill_dup.pdf (UID 3" in joined
         assert "Sync finished (ok):" in joined
-        # Inline images must not spam the live log.
+        # Inline images must not spam the live log or inflate skipped PDF count.
         assert "logo.png" not in joined
+        assert client.get("/api/email/sync").json()["skipped"] == 1
+        assert "1 skipped" in joined
         # Secrets must never appear in logs.
         assert master_pw not in joined
         assert app_pw not in joined
@@ -845,3 +906,161 @@ def test_vault_reset_preserves_accounts_and_cursors_until_password_reentered(tmp
         }
         accs_after = {a["id"]: a for a in client.get("/api/email/accounts").json()["accounts"]}
         assert accs_after[acc2_id]["last_sync_status"] == "password_missing"
+
+
+def test_email_provider_tags_backfill_rescan_and_manual_removal(tmp_path, monkeypatch):
+    root = tmp_path / "pdfs"
+    root.mkdir()
+    data = tmp_path / "data"
+    monkeypatch.setattr(index, "extract_pages", lambda pdf: ["Rechnungsnummer 10 Gesamtbetrag 50"])
+    monkeypatch.setattr(index, "render_thumbnail", lambda pdf, target: target.write_bytes(b"x"))
+
+    with TestClient(create_app(root, data)) as client:
+        db_path = client.app.state.scanner.database
+        with index.connect(db_path) as db:
+            gmail_acc = db.execute(
+                "INSERT INTO email_accounts "
+                "(name, provider, host, port, username, password_nonce, password_ct, created_at) "
+                "VALUES ('G', 'gmail', 'imap.gmail.com', 993, 'g@test', X'', X'', 1)"
+            ).lastrowid
+            icloud_acc = db.execute(
+                "INSERT INTO email_accounts "
+                "(name, provider, host, port, username, password_nonce, password_ct, created_at) "
+                "VALUES ('I', 'icloud', 'imap.mail.me.com', 993, 'i@test', X'', X'', 1)"
+            ).lastrowid
+            custom_acc = db.execute(
+                "INSERT INTO email_accounts "
+                "(name, provider, host, port, username, password_nonce, password_ct, created_at) "
+                "VALUES ('C', 'custom', 'imap.example.test', 993, 'c@test', X'', X'', 1)"
+            ).lastrowid
+
+            gmail_doc = index.store(
+                db, "1/a/g.pdf", 10, 100, ["Rechnungsnummer 1 Gesamtbetrag 10"], source="email"
+            )
+            icloud_doc = index.store(
+                db, "2/b/i.pdf", 10, 200, ["Rechnungsnummer 2 Gesamtbetrag 20"], source="email"
+            )
+            custom_doc = index.store(
+                db, "3/c/c.pdf", 10, 300, ["Rechnungsnummer 3 Gesamtbetrag 30"], source="email"
+            )
+            for doc_id, acc_id, fname in (
+                (gmail_doc, gmail_acc, "g.pdf"),
+                (icloud_doc, icloud_acc, "i.pdf"),
+                (custom_doc, custom_acc, "c.pdf"),
+            ):
+                db.execute(
+                    "INSERT INTO document_email_meta "
+                    "(doc_id, account_id, folder, uid, original_filename, imported_at) "
+                    "VALUES (?, ?, 'INBOX', 1, ?, 1)",
+                    (doc_id, acc_id, fname),
+                )
+
+        # Simulate startup upgrade: backfills pre-existing Gmail/iCloud docs, skips custom IMAP.
+        index.create(db_path)
+        by_id = {d["id"]: d["tags"] for d in client.get("/api/documents").json()["results"]}
+        assert "google-mail" in by_id[gmail_doc]
+        assert "icloud-mail" in by_id[icloud_doc]
+        assert "google-mail" not in by_id[custom_doc]
+        assert "icloud-mail" not in by_id[custom_doc]
+
+        # RULES_VERSION re-tagging (tags_version = 0) preserves source='provider' tags.
+        with index.connect(db_path) as db:
+            db.execute("UPDATE documents SET tags_version = 0")
+        client.post("/api/scan")
+        client.app.state.scanner.wait()
+        by_id = {d["id"]: d["tags"] for d in client.get("/api/documents").json()["results"]}
+        assert "google-mail" in by_id[gmail_doc]
+        assert "icloud-mail" in by_id[icloud_doc]
+
+        # Manual removal sets source='removed' and survives backfill and rescans.
+        deleted = client.delete(f"/api/documents/{gmail_doc}/tags/google-mail")
+        assert deleted.status_code == 200
+        assert "google-mail" not in deleted.json()["tags"]
+        index.create(db_path)
+        with index.connect(db_path) as db:
+            db.execute("UPDATE documents SET tags_version = 0 WHERE id = ?", (gmail_doc,))
+            row = db.execute(
+                "SELECT source FROM document_tags WHERE doc_id = ? AND tag = 'google-mail'",
+                (gmail_doc,),
+            ).fetchone()
+            assert row["source"] == "removed"
+        client.post("/api/scan")
+        client.app.state.scanner.wait()
+        by_id = {d["id"]: d["tags"] for d in client.get("/api/documents").json()["results"]}
+        assert "google-mail" not in by_id[gmail_doc]
+
+        # Manual re-add restores the tag as source='manual'.
+        readded = client.post(f"/api/documents/{gmail_doc}/tags", json={"tag": "google-mail"})
+        assert readded.status_code == 200
+        assert "google-mail" in readded.json()["tags"]
+        with index.connect(db_path) as db:
+            row = db.execute(
+                "SELECT source FROM document_tags WHERE doc_id = ? AND tag = 'google-mail'",
+                (gmail_doc,),
+            ).fetchone()
+            assert row["source"] == "manual"
+
+        # Provider changes via update_account() swap source='provider' tags and keep overrides.
+        assert (
+            client.post(
+                "/api/email/vault/setup", json={"master_password": "provider-test-pw"}
+            ).status_code
+            == 201
+        )
+        # Keep manual 'google-mail' on gmail_doc; mark 'icloud-mail' removed on custom_doc.
+        assert client.delete(f"/api/documents/{custom_doc}/tags/icloud-mail").status_code == 200
+
+        # custom -> gmail tags custom_doc with google-mail and bumps revision.
+        rev_before = client.app.state.scanner.status()["revision"]
+        assert (
+            client.put(
+                f"/api/email/accounts/{custom_acc}",
+                json={"provider": "gmail"},
+            ).status_code
+            == 200
+        )
+        assert client.app.state.scanner.status()["revision"] > rev_before
+        by_id = {d["id"]: d["tags"] for d in client.get("/api/documents").json()["results"]}
+        assert "google-mail" in by_id[custom_doc]
+        assert "icloud-mail" not in by_id[custom_doc]
+
+        # gmail -> icloud replaces google-mail (provider) with icloud-mail, respecting removed.
+        rev_before = client.app.state.scanner.status()["revision"]
+        assert (
+            client.put(
+                f"/api/email/accounts/{custom_acc}",
+                json={"provider": "icloud"},
+            ).status_code
+            == 200
+        )
+        assert client.app.state.scanner.status()["revision"] > rev_before
+        by_id = {d["id"]: d["tags"] for d in client.get("/api/documents").json()["results"]}
+        assert "google-mail" not in by_id[custom_doc]
+        assert "icloud-mail" not in by_id[custom_doc]  # removed override respected
+
+        # On gmail_doc (manual 'google-mail'), gmail -> icloud adds icloud-mail and keeps manual.
+        rev_before = client.app.state.scanner.status()["revision"]
+        assert (
+            client.put(
+                f"/api/email/accounts/{gmail_acc}",
+                json={"provider": "icloud"},
+            ).status_code
+            == 200
+        )
+        assert client.app.state.scanner.status()["revision"] > rev_before
+        by_id = {d["id"]: d["tags"] for d in client.get("/api/documents").json()["results"]}
+        assert {"google-mail", "icloud-mail"} <= set(by_id[gmail_doc])
+
+        # icloud -> custom drops source='provider' icloud-mail, keeps manual google-mail.
+        rev_before = client.app.state.scanner.status()["revision"]
+        assert (
+            client.put(
+                f"/api/email/accounts/{gmail_acc}",
+                json={"provider": "custom", "host": "imap.example.test", "port": 993},
+            ).status_code
+            == 200
+        )
+        assert client.app.state.scanner.status()["revision"] > rev_before
+        by_id = {d["id"]: d["tags"] for d in client.get("/api/documents").json()["results"]}
+        assert "google-mail" in by_id[gmail_doc]
+        assert "icloud-mail" not in by_id[gmail_doc]

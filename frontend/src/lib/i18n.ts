@@ -125,7 +125,16 @@ const en = {
     vaultLockedStatus: 'Skipped: vault is locked.',
     syncSummary: (imported: number, duplicates: number, skipped: number) =>
       `Imported ${imported}, duplicates ${duplicates}, skipped ${skipped}.`,
-    importedCount: (count: number) => `${count} imported`,
+    accountImported: (total: number, last: number) =>
+      last > 0 && last < total ? `${total} imported (+${last} last run)` : `${total} imported`,
+    accountSyncing: (
+      folder: string | null,
+      checked: number,
+      total: number,
+      totalImported: number,
+    ) =>
+      `Syncing${folder ? ` (${folder}${total ? ` ${checked}/${total}` : ''})` : ''} · ${totalImported} imported`,
+    partialSync: (total: number) => `${total} imported (backfill incomplete)`,
     neverSynced: 'Not synced yet',
     logTitle: 'Live sync log',
     logEmpty: 'No sync activity yet.',
@@ -270,7 +279,11 @@ const de: Texts = {
     vaultLockedStatus: 'Übersprungen: Tresor ist gesperrt.',
     syncSummary: (imported, duplicates, skipped) =>
       `${imported} importiert, ${duplicates} Duplikate, ${skipped} übersprungen.`,
-    importedCount: (count) => `${count} importiert`,
+    accountImported: (total, last) =>
+      last > 0 && last < total ? `${total} importiert (+${last} zuletzt)` : `${total} importiert`,
+    accountSyncing: (folder, checked, total, totalImported) =>
+      `Synchronisiere${folder ? ` (${folder}${total ? ` ${checked}/${total}` : ''})` : ''} · ${totalImported} importiert`,
+    partialSync: (total) => `${total} importiert (Erstabruf unvollständig)`,
     neverSynced: 'Noch nicht synchronisiert',
     logTitle: 'Live-Sync-Log',
     logEmpty: 'Noch keine Sync-Aktivität.',
@@ -297,8 +310,9 @@ export function pickLanguage(preferred: readonly string[]): 'de' | 'en' {
   return 'en';
 }
 
+export const texts = { de, en } as const;
 export const language = pickLanguage(navigator.languages ?? []);
-export const t: Texts = { de, en }[language];
+export const t: Texts = texts[language];
 
 const dates = new Intl.DateTimeFormat(t.locale, { day: 'numeric', month: 'short', year: 'numeric' });
 const months = new Intl.DateTimeFormat(t.locale, { month: 'long' });

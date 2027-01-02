@@ -33,6 +33,7 @@ from .imap_client import (
     search_uids,
     select_readonly,
 )
+from .tags import apply_provider_tag, sync_account_provider_tags
 from .vault import ACCOUNT_PASSWORD_AAD, CredentialVault, VaultLockedError
 
 log = logging.getLogger("uvicorn.error")
@@ -69,7 +70,16 @@ def _normalize_folders(folders: list[str] | None) -> list[str] | None:
     return list(dict.fromkeys(cleaned)) or None
 
 
-def _account_dict(row: sqlite3.Row) -> dict[str, Any]:
+def _imported_counts_by_account(db: sqlite3.Connection) -> dict[int, int]:
+    rows = db.execute(
+        "SELECT m.account_id, COUNT(*) AS cnt "
+        "FROM document_email_meta m JOIN documents d ON d.id = m.doc_id "
+        "GROUP BY m.account_id"
+    ).fetchall()
+    return {int(row["account_id"]): int(row["cnt"]) for row in rows}
+
+
+def _account_dict(row: sqlite3.Row, total_imported_count: int = 0) -> dict[str, Any]:
     """Serialize an account row without any encrypted password columns."""
     folders_raw = row["folders_json"]
     folders = json.loads(folders_raw) if folders_raw else None
@@ -88,6 +98,7 @@ def _account_dict(row: sqlite3.Row) -> dict[str, Any]:
         "last_sync_status": row["last_sync_status"],
         "last_sync_error": row["last_sync_error"],
         "last_imported_count": row["last_imported_count"],
+        "total_imported_count": int(total_imported_count),
         "has_password": bool(row["password_nonce"] and row["password_ct"]),
         "created_at": row["created_at"],
     }
@@ -161,6 +172,10 @@ class EmailSyncService:
             "duplicates": 0,
             "skipped": 0,
             "uidvalidity_resets": 0,
+            "current_account_id": None,
+            "current_folder": None,
+            "folder_checked": 0,
+            "folder_total": 0,
             "errors": [],
         }
         self.email_pdf_dir.mkdir(parents=True, exist_ok=True)
@@ -250,12 +265,16 @@ class EmailSyncService:
     def list_accounts(self) -> list[dict[str, Any]]:
         with index.connect(self.database) as db:
             rows = db.execute("SELECT * FROM email_accounts ORDER BY id").fetchall()
-        return [_account_dict(row) for row in rows]
+            counts = _imported_counts_by_account(db)
+        return [_account_dict(row, counts.get(int(row["id"]), 0)) for row in rows]
 
     def get_account(self, account_id: int) -> dict[str, Any] | None:
         with index.connect(self.database) as db:
             row = db.execute("SELECT * FROM email_accounts WHERE id = ?", (account_id,)).fetchone()
-        return _account_dict(row) if row else None
+            if row is None:
+                return None
+            counts = _imported_counts_by_account(db)
+        return _account_dict(row, counts.get(int(row["id"]), 0))
 
     def add_account(
         self,
@@ -312,7 +331,8 @@ class EmailSyncService:
                 row = db.execute(
                     "SELECT * FROM email_accounts WHERE id = ?", (account_id,)
                 ).fetchone()
-        account = _account_dict(row)
+                total_count = _imported_counts_by_account(db).get(account_id, 0)
+        account = _account_dict(row, total_count)
         if trigger_backfill and enabled:
             with contextlib.suppress(VaultLockedError):
                 self.start_sync(account_id=account_id, trigger="backfill")
@@ -332,6 +352,7 @@ class EmailSyncService:
         lookback_years: int | None = None,
         enabled: bool | None = None,
     ) -> dict[str, Any] | None:
+        tags_changed = False
         with self.vault.acquire():
             if not self.vault.is_unlocked():
                 raise VaultLockedError("Vault is locked")
@@ -407,10 +428,15 @@ class EmailSyncService:
                         account_id,
                     ),
                 )
+                if provider_changed:
+                    tags_changed = sync_account_provider_tags(db, account_id, next_provider)
                 row = db.execute(
                     "SELECT * FROM email_accounts WHERE id = ?", (account_id,)
                 ).fetchone()
-        return _account_dict(row)
+                total_count = _imported_counts_by_account(db).get(account_id, 0)
+        if tags_changed:
+            self.scanner.bump_revision()
+        return _account_dict(row, total_count)
 
     def delete_account(self, account_id: int) -> bool:
         with index.connect(self.database) as db:
@@ -561,6 +587,10 @@ class EmailSyncService:
                 duplicates=0,
                 skipped=0,
                 uidvalidity_resets=0,
+                current_account_id=account_id,
+                current_folder=None,
+                folder_checked=0,
+                folder_total=0,
                 errors=[],
             )
             self._sync_thread = threading.Thread(
@@ -586,7 +616,15 @@ class EmailSyncService:
                 self.sync_account(next_id, trigger="backfill")
         except Exception:
             log.exception("background email sync failed")
-            self._set_status(running=False, last_status="error", last_run_at=_now_iso())
+            self._set_status(
+                running=False,
+                last_status="error",
+                last_run_at=_now_iso(),
+                current_account_id=None,
+                current_folder=None,
+                folder_checked=0,
+                folder_total=0,
+            )
 
     def _mark_vault_locked(self, trigger: str, account_id: int | None = None) -> dict[str, Any]:
         now = _now_iso()
@@ -619,6 +657,10 @@ class EmailSyncService:
             duplicates=0,
             skipped=0,
             uidvalidity_resets=0,
+            current_account_id=None,
+            current_folder=None,
+            folder_checked=0,
+            folder_total=0,
             errors=[],
         )
         self._log(f"Sync skipped ({trigger}): vault is locked", level="warn")
@@ -637,6 +679,10 @@ class EmailSyncService:
                 duplicates=0,
                 skipped=0,
                 uidvalidity_resets=0,
+                current_account_id=None,
+                current_folder=None,
+                folder_checked=0,
+                folder_total=0,
                 errors=[],
             )
             self._log(f"Sync started ({trigger})")
@@ -711,6 +757,10 @@ class EmailSyncService:
                     duplicates=totals["duplicates"],
                     skipped=totals["skipped"],
                     uidvalidity_resets=totals["uidvalidity_resets"],
+                    current_account_id=None,
+                    current_folder=None,
+                    folder_checked=0,
+                    folder_total=0,
                     errors=list(totals["errors"]),
                 )
             return totals
@@ -728,6 +778,10 @@ class EmailSyncService:
                 duplicates=0,
                 skipped=0,
                 uidvalidity_resets=0,
+                current_account_id=account_id,
+                current_folder=None,
+                folder_checked=0,
+                folder_total=0,
                 errors=[],
             )
             self._log(f"Sync started ({trigger})")
@@ -771,6 +825,10 @@ class EmailSyncService:
                     duplicates=result["duplicates"],
                     skipped=result["skipped"],
                     uidvalidity_resets=result["uidvalidity_resets"],
+                    current_account_id=None,
+                    current_folder=None,
+                    folder_checked=0,
+                    folder_total=0,
                     errors=list(result["errors"]),
                 )
             return result
@@ -825,6 +883,12 @@ class EmailSyncService:
         lookback_date = (datetime.now(UTC) - timedelta(days=365 * account["lookback_years"])).date()
         conn: Any = None
         acc_label = account["name"]
+        self._set_status(
+            current_account_id=account_id,
+            current_folder=None,
+            folder_checked=0,
+            folder_total=0,
+        )
         self._log(
             f"Account {acc_label} ({account['provider']} · "
             f"{account['host']}:{account['port']}): connecting…"
@@ -850,6 +914,7 @@ class EmailSyncService:
                         exclusion_patterns,
                         result,
                         live_totals=live_totals,
+                        provider=account["provider"],
                     )
                 except ImapError as exc:
                     log.warning(
@@ -901,6 +966,7 @@ class EmailSyncService:
         result: dict[str, Any],
         *,
         live_totals: dict[str, int] | None = None,
+        provider: str = "",
     ) -> None:
         uidvalidity = select_readonly(conn, folder)
         with index.connect(self.database) as db:
@@ -944,25 +1010,33 @@ class EmailSyncService:
                 )
 
         total_uids = len(uids)
+        self._set_status(
+            current_folder=folder,
+            folder_checked=0,
+            folder_total=total_uids,
+        )
         for idx, uid in enumerate(uids, start=1):
             raw = fetch_raw_message(conn, uid)
             if raw:
                 metadata, accepted, skipped = extract_pdf_attachments(
                     raw, exclusion_patterns=exclusion_patterns
                 )
-                result["skipped"] += len(skipped)
+                pdf_skips = [
+                    skip
+                    for skip in skipped
+                    if skip.reason.startswith("excluded:") or skip.reason in _PDF_SKIP_REASONS
+                ]
+                result["skipped"] += len(pdf_skips)
                 if live_totals is not None:
-                    live_totals["skipped"] += len(skipped)
-                for skip in skipped:
-                    if skip.reason.startswith("excluded:") or skip.reason in _PDF_SKIP_REASONS:
-                        self._log(
-                            f"- Skipped {sanitize_filename(skip.filename)} "
-                            f"(UID {uid}, {skip.reason})",
-                            level="warn",
-                        )
+                    live_totals["skipped"] += len(pdf_skips)
+                for skip in pdf_skips:
+                    self._log(
+                        f"- Skipped {sanitize_filename(skip.filename)} (UID {uid}, {skip.reason})",
+                        level="warn",
+                    )
                 for attachment in accepted:
                     imported = self._ingest_attachment(
-                        account_id, folder, uid, metadata, attachment
+                        account_id, folder, uid, metadata, attachment, provider=provider
                     )
                     if imported:
                         result["imported"] += 1
@@ -976,20 +1050,23 @@ class EmailSyncService:
                         self._log(
                             f"= Duplicate {attachment.safe_filename} (UID {uid}, SHA-256 exists)"
                         )
-                if live_totals is not None and (accepted or skipped):
+                if live_totals is not None and (accepted or pdf_skips):
                     self._set_status(
                         imported=live_totals["imported"],
                         duplicates=live_totals["duplicates"],
                         skipped=live_totals["skipped"],
+                        folder_checked=idx,
                     )
             if uid > last_uid:
                 last_uid = uid
                 self._save_folder_state(account_id, folder, uidvalidity, last_uid)
             if idx % PROGRESS_LOG_EVERY == 0:
+                self._set_status(folder_checked=idx)
                 self._log(
                     f"Progress {folder}: {idx}/{total_uids} messages checked (UID {uid}) · "
                     f"+{result['imported']} imported, {result['duplicates']} duplicates"
                 )
+        self._set_status(folder_checked=total_uids)
 
         if state is None or int(state["uidvalidity"]) != uidvalidity:
             self._save_folder_state(account_id, folder, uidvalidity, last_uid)
@@ -1016,6 +1093,8 @@ class EmailSyncService:
         uid: int,
         metadata: Any,
         attachment: Any,
+        *,
+        provider: str = "",
     ) -> bool:
         """Persist and index one attachment. Returns False if SHA-256 already exists."""
         with index.connect(self.database) as db:
@@ -1076,6 +1155,7 @@ class EmailSyncService:
                         int(time.time()),
                     ),
                 )
+                apply_provider_tag(db, doc_id, provider)
             index.render_thumbnail(target, self.thumbs_dir / f"{doc_id}.jpg")
         finally:
             if tmp_path is not None:

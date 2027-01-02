@@ -159,11 +159,11 @@
     if (res.running !== wasRunning || res.running) {
       const nextSync = await api<EmailSyncStatus>('/api/email/sync');
       if (token !== pollToken || !open) return;
+      const nextAccounts = await api<{ accounts: EmailAccount[] }>('/api/email/accounts');
+      if (token !== pollToken || !open) return;
       syncStatus = nextSync;
+      accounts = nextAccounts.accounts;
       if ((wasRunning || res.running) && !nextSync.running) {
-        const nextAccounts = await api<{ accounts: EmailAccount[] }>('/api/email/accounts');
-        if (token !== pollToken || !open) return;
-        accounts = nextAccounts.accounts;
         onsynced();
       }
     }
@@ -858,7 +858,7 @@
 
           {#if syncStatus?.last_status === 'vault_locked'}
             <p class="modal-hint">{t.email.vaultLockedStatus}</p>
-          {:else if syncStatus?.last_status && !syncStatus.running}
+          {:else if syncStatus && (syncStatus.running || syncStatus.last_status)}
             <p class="modal-hint">
               {t.email.syncSummary(syncStatus.imported, syncStatus.duplicates, syncStatus.skipped)}
             </p>
@@ -876,13 +876,33 @@
                     <span class="account-meta">
                       {t.email.providers[acc.provider]} · {acc.username}
                     </span>
-                    <span class={['account-meta', { 'status-warn': !acc.has_password || acc.last_sync_status === 'password_missing' }]}>
+                    <span
+                      class={[
+                        'account-meta',
+                        {
+                          'status-warn': !acc.has_password || acc.last_sync_status === 'password_missing',
+                          'status-active':
+                            acc.has_password &&
+                            acc.last_sync_status !== 'password_missing' &&
+                            Boolean(syncStatus?.running && syncStatus.current_account_id === acc.id),
+                        },
+                      ]}
+                    >
                       {#if !acc.has_password || acc.last_sync_status === 'password_missing'}
                         {t.email.passwordMissing}
+                      {:else if syncStatus?.running && syncStatus.current_account_id === acc.id}
+                        {t.email.accountSyncing(
+                          syncStatus.current_folder,
+                          syncStatus.folder_checked,
+                          syncStatus.folder_total,
+                          acc.total_imported_count,
+                        )}
                       {:else if acc.last_sync_status === 'vault_locked'}
-                        {t.email.vaultLockedStatus}
+                        {t.email.vaultLockedStatus}{acc.total_imported_count ? ` · ${t.email.accountImported(acc.total_imported_count, 0)}` : ''}
                       {:else if acc.last_sync_at}
-                        {acc.last_sync_status} · {t.email.importedCount(acc.last_imported_count)}{acc.last_sync_error ? ` · ${acc.last_sync_error}` : ''}
+                        {acc.last_sync_status} · {t.email.accountImported(acc.total_imported_count, acc.last_imported_count)}{acc.last_sync_error ? ` · ${acc.last_sync_error}` : ''}
+                      {:else if acc.total_imported_count > 0}
+                        {t.email.partialSync(acc.total_imported_count)}
                       {:else}
                         {t.email.neverSynced}
                       {/if}

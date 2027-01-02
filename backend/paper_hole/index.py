@@ -10,7 +10,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .tags import MAX_PAGES, RULES_VERSION, apply_auto_tags, classify, seed_builtin_tags
+from .tags import (
+    MAX_PAGES,
+    RULES_VERSION,
+    apply_auto_tags,
+    backfill_email_provider_tags,
+    classify,
+    seed_builtin_tags,
+)
 from .text import WORD, clean
 
 log = logging.getLogger("uvicorn.error")
@@ -139,6 +146,7 @@ def create(database: Path) -> None:
         if "source" not in columns:
             db.execute("ALTER TABLE documents ADD COLUMN source TEXT NOT NULL DEFAULT 'folder'")
         seed_builtin_tags(db)
+        backfill_email_provider_tags(db)
 
 
 def _clear_text(db: sqlite3.Connection, doc_id: int) -> None:
