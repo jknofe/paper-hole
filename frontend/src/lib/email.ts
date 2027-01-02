@@ -29,6 +29,7 @@ export interface EmailAccount {
   last_sync_status: string | null;
   last_sync_error: string | null;
   last_imported_count: number;
+  has_password: boolean;
   created_at: number;
 }
 

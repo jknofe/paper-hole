@@ -198,3 +198,47 @@ def test_atomic_master_password_rotation_and_rollback(db_path, monkeypatch):
     assert vault.decrypt_secret(rows[id2]["password_nonce"], rows[id2]["password_ct"]) == (
         "secret-two"
     )
+
+
+def test_vault_reset_clears_only_passwords_and_rotation_skips_empty_accounts(db_path):
+    vault = CredentialVault(db_path, kdf_params=TEST_KDF)
+    vault.initialize("initial-master-pw")
+    id1 = _insert_account(db_path, vault, "one@example.test", "secret-one")
+    id2 = _insert_account(db_path, vault, "two@example.test", "secret-two")
+    key_ref = vault._key
+    assert key_ref is not None
+
+    reset_status = vault.reset()
+    assert reset_status["initialized"] is False and reset_status["unlocked"] is False
+    assert all(b == 0 for b in key_ref)
+
+    with sqlite3.connect(db_path) as db:
+        db.row_factory = sqlite3.Row
+        assert db.execute("SELECT COUNT(*) FROM vault_meta").fetchone()[0] == 0
+        rows = {row["id"]: row for row in db.execute("SELECT * FROM email_accounts ORDER BY id")}
+    assert set(rows) == {id1, id2}
+    for row in rows.values():
+        assert row["password_nonce"] == b""
+        assert row["password_ct"] == b""
+        assert row["last_sync_status"] == "password_missing"
+        assert row["host"] == "imap.gmail.com"
+        assert row["lookback_years"] == 2
+
+    # Re-initialize, restore password on account 1 only, then rotate master password.
+    vault.initialize("new-master-pw-1")
+    n1, c1 = vault.encrypt_secret("reentered-secret")
+    with connect(db_path) as db:
+        db.execute(
+            "UPDATE email_accounts SET password_nonce = ?, password_ct = ?, "
+            "last_sync_status = NULL WHERE id = ?",
+            (n1, c1, id1),
+        )
+    vault.rotate_master_password("new-master-pw-1", "rotated-master-pw-2")
+    vault.lock()
+    vault.unlock("rotated-master-pw-2")
+    with sqlite3.connect(db_path) as db:
+        db.row_factory = sqlite3.Row
+        r1 = db.execute("SELECT * FROM email_accounts WHERE id = ?", (id1,)).fetchone()
+        r2 = db.execute("SELECT * FROM email_accounts WHERE id = ?", (id2,)).fetchone()
+    assert vault.decrypt_secret(r1["password_nonce"], r1["password_ct"]) == "reentered-secret"
+    assert r2["password_nonce"] == b"" and r2["password_ct"] == b""

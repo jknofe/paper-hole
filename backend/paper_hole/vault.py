@@ -261,6 +261,31 @@ class CredentialVault:
             self._clear_key_locked()
         return self.status()
 
+    def reset(self) -> dict[str, object]:
+        """Clear master password verifier and stored account passwords only.
+
+        Keeps email accounts, folder sync cursors, and all imported PDFs intact.
+        """
+        with self._lock:
+            db = self._connect(isolation_level=None)
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("DELETE FROM vault_meta")
+                db.execute(
+                    "UPDATE email_accounts SET password_nonce = X'', password_ct = X'', "
+                    "last_sync_status = 'password_missing', last_sync_error = NULL"
+                )
+                db.execute("COMMIT")
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            finally:
+                db.close()
+            self._clear_key_locked()
+            self._auto_lock_hours = None
+        return self.status()
+
     def set_auto_lock(self, auto_lock_hours: int | None) -> dict[str, object]:
         _validate_auto_lock_hours(auto_lock_hours)
         with self._lock:
@@ -338,6 +363,8 @@ class CredentialVault:
                 ).fetchall()
                 updates: list[tuple[bytes, bytes, int]] = []
                 for row in rows:
+                    if not row["password_nonce"] or not row["password_ct"]:
+                        continue
                     secret = _decrypt_with_key(
                         old_key, row["password_nonce"], row["password_ct"], ACCOUNT_PASSWORD_AAD
                     )

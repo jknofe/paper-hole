@@ -52,6 +52,10 @@ class VaultConfigInput(BaseModel):
     auto_lock_hours: int | None = None
 
 
+class VaultResetInput(BaseModel):
+    confirm: bool = False
+
+
 class EmailAccountCreateInput(BaseModel):
     name: str = ""
     provider: str
@@ -83,6 +87,14 @@ class EmailAccountTestInput(BaseModel):
     port: int | None = None
     username: str
     password: str
+    folders: list[str] | None = None
+
+
+class EmailAccountTestSavedInput(BaseModel):
+    provider: str | None = None
+    host: str | None = None
+    port: int | None = None
+    username: str | None = None
     folders: list[str] | None = None
 
 
@@ -260,6 +272,14 @@ def create_app(
     def email_vault_lock() -> dict:
         return vault.lock()
 
+    @app.post("/api/email/vault/reset")
+    def email_vault_reset(body: VaultResetInput) -> dict:
+        if not body.confirm:
+            raise HTTPException(400, detail="confirmation required")
+        status = vault.reset()
+        email_sync.notify_vault_reset()
+        return status
+
     @app.post("/api/email/vault/rotate")
     def email_vault_rotate(body: VaultRotateInput) -> dict:
         try:
@@ -350,9 +370,18 @@ def create_app(
             raise HTTPException(400, detail=str(exc)) from None
 
     @app.post("/api/email/accounts/{account_id}/test")
-    def email_accounts_test_saved(account_id: int) -> dict:
+    def email_accounts_test_saved(
+        account_id: int, body: EmailAccountTestSavedInput | None = None
+    ) -> dict:
         try:
-            result = email_sync.test_account(account_id)
+            result = email_sync.test_account(
+                account_id,
+                provider=body.provider if body else None,
+                host=body.host if body else None,
+                port=body.port if body else None,
+                username=body.username if body else None,
+                folders=body.folders if body else None,
+            )
         except VaultLockedError:
             raise HTTPException(423, detail="vault_locked") from None
         except (ValueError, ImapError) as exc:

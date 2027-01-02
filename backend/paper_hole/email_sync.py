@@ -88,6 +88,7 @@ def _account_dict(row: sqlite3.Row) -> dict[str, Any]:
         "last_sync_status": row["last_sync_status"],
         "last_sync_error": row["last_sync_error"],
         "last_imported_count": row["last_imported_count"],
+        "has_password": bool(row["password_nonce"] and row["password_ct"]),
         "created_at": row["created_at"],
     }
 
@@ -210,6 +211,13 @@ class EmailSyncService:
         with self._state_lock:
             self._logs.clear()
             return {"cleared": True, "next_seq": self._log_seq}
+
+    def notify_vault_reset(self) -> None:
+        self._log(
+            "Vault reset: master password and saved email passwords cleared "
+            "(accounts and sync progress kept)",
+            level="warn",
+        )
 
     def get_settings(self) -> dict[str, Any]:
         with index.connect(self.database) as db:
@@ -368,15 +376,21 @@ class EmailSyncService:
 
             next_nonce = existing["password_nonce"]
             next_ct = existing["password_ct"]
+            next_status = existing["last_sync_status"]
+            next_error = existing["last_sync_error"]
             if password is not None and password != "":
                 next_nonce, next_ct = self.vault.encrypt_secret(password, aad=ACCOUNT_PASSWORD_AAD)
+                if next_status in ("password_missing", "vault_locked"):
+                    next_status = None
+                    next_error = None
 
             with index.connect(self.database) as db:
                 db.execute(
                     "UPDATE email_accounts SET "
                     "name = ?, provider = ?, host = ?, port = ?, username = ?, "
                     "password_nonce = ?, password_ct = ?, folders_json = ?, "
-                    "lookback_years = ?, enabled = ? WHERE id = ?",
+                    "lookback_years = ?, enabled = ?, last_sync_status = ?, "
+                    "last_sync_error = ? WHERE id = ?",
                     (
                         next_name,
                         next_provider,
@@ -388,6 +402,8 @@ class EmailSyncService:
                         next_folders_json,
                         next_lookback,
                         1 if next_enabled else 0,
+                        next_status,
+                        next_error,
                         account_id,
                     ),
                 )
@@ -445,24 +461,57 @@ class EmailSyncService:
         finally:
             _safe_logout(conn)
 
-    def test_account(self, account_id: int) -> dict[str, Any] | None:
+    def test_account(
+        self,
+        account_id: int,
+        *,
+        provider: str | None = None,
+        host: str | None = None,
+        port: int | None = None,
+        username: str | None = None,
+        folders: list[str] | None = None,
+    ) -> dict[str, Any] | None:
         if not self.vault.is_unlocked():
             raise VaultLockedError("Vault is locked")
         with index.connect(self.database) as db:
             row = db.execute("SELECT * FROM email_accounts WHERE id = ?", (account_id,)).fetchone()
         if row is None:
             return None
+        if not row["password_nonce"] or not row["password_ct"]:
+            self._log(
+                f"Test connection skipped for {row['name']}: app-specific password missing",
+                level="warn",
+            )
+            raise ValueError("app-specific password required — edit account first")
         password = self.vault.decrypt_secret(
             row["password_nonce"], row["password_ct"], aad=ACCOUNT_PASSWORD_AAD
         )
-        folders = json.loads(row["folders_json"]) if row["folders_json"] else None
+        next_provider = (provider if provider is not None else row["provider"]).strip().lower()
+        provider_changed = next_provider != row["provider"]
+        if host is not None:
+            raw_host = host
+        elif provider_changed and next_provider in ("gmail", "icloud"):
+            raw_host = ""
+        else:
+            raw_host = row["host"]
+        if port is not None:
+            raw_port = port
+        elif provider_changed and next_provider in ("gmail", "icloud"):
+            raw_port = None
+        else:
+            raw_port = row["port"]
+        next_username = username if username is not None else row["username"]
+        if folders is not None:
+            next_folders = folders
+        else:
+            next_folders = json.loads(row["folders_json"]) if row["folders_json"] else None
         return self.test_connection_params(
-            provider=row["provider"],
-            username=row["username"],
+            provider=next_provider,
+            username=next_username,
             password=password,
-            host=row["host"],
-            port=row["port"],
-            folders=folders,
+            host=raw_host,
+            port=raw_port,
+            folders=next_folders,
         )
 
     def start_periodic(self) -> None:
@@ -608,6 +657,8 @@ class EmailSyncService:
                             "SELECT id FROM email_accounts WHERE enabled = 1 ORDER BY id"
                         ).fetchall()
                     ]
+                saw_ok = False
+                saw_missing = False
                 for account_id in account_ids:
                     if not self.vault.is_unlocked():
                         totals["status"] = "vault_locked"
@@ -620,10 +671,17 @@ class EmailSyncService:
                     if result["status"] == "vault_locked":
                         totals["status"] = "vault_locked"
                         break
+                    if result["status"] == "password_missing":
+                        saw_missing = True
+                        continue
+                    if result["status"] == "ok":
+                        saw_ok = True
                     if result["errors"]:
                         totals["errors"].extend(result["errors"])
                         if totals["status"] == "ok":
                             totals["status"] = "error"
+                if totals["status"] == "ok" and saw_missing and not saw_ok and not totals["errors"]:
+                    totals["status"] = "password_missing"
             except Exception as exc:
                 totals["status"] = "error"
                 totals["errors"].append(f"sync failed: {type(exc).__name__}")
@@ -633,7 +691,11 @@ class EmailSyncService:
                 fin_level = (
                     "ok"
                     if totals["status"] == "ok"
-                    else ("warn" if totals["status"] == "vault_locked" else "error")
+                    else (
+                        "warn"
+                        if totals["status"] in ("vault_locked", "password_missing")
+                        else "error"
+                    )
                 )
                 self._log(
                     f"Sync finished ({totals['status']}): +{totals['imported']} imported, "
@@ -689,7 +751,11 @@ class EmailSyncService:
                 fin_level = (
                     "ok"
                     if result["status"] == "ok"
-                    else ("warn" if result["status"] == "vault_locked" else "error")
+                    else (
+                        "warn"
+                        if result["status"] in ("vault_locked", "password_missing")
+                        else "error"
+                    )
                 )
                 self._log(
                     f"Sync finished ({result['status']}): +{result['imported']} imported, "
@@ -728,6 +794,21 @@ class EmailSyncService:
             result["status"] = "error"
             result["errors"].append(f"account {account_id} not found")
             self._log(f"! Account {account_id} not found", level="error")
+            return result
+
+        if not account["password_nonce"] or not account["password_ct"]:
+            self._log(
+                f"Account {account['name']}: skipped "
+                "(app-specific password required — edit account)",
+                level="warn",
+            )
+            with index.connect(self.database) as db:
+                db.execute(
+                    "UPDATE email_accounts SET last_sync_status = 'password_missing', "
+                    "last_sync_error = NULL WHERE id = ?",
+                    (account_id,),
+                )
+            result["status"] = "password_missing"
             return result
 
         try:

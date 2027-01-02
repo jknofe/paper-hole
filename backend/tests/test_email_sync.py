@@ -719,3 +719,129 @@ def test_sync_log_sanitization_truncation_and_ring_wrap(tmp_path, poppler):
     assert wrapped["next_seq"] == MAX_LOG_ENTRIES + 12
     assert wrapped["entries"][0]["seq"] == 13
     assert wrapped["entries"][-1]["message"] == f"line-{MAX_LOG_ENTRIES + 9}"
+
+
+def test_vault_reset_preserves_accounts_and_cursors_until_password_reentered(tmp_path, poppler):
+    pdf_root = tmp_path / "pdfs"
+    pdf_root.mkdir()
+    data_dir = tmp_path / "data"
+    pdf1 = b"%PDF-1.4\nRechnungsnummer 101 Gesamtbetrag 10 EUR"
+    pdf2 = b"%PDF-1.4\nRechnungsnummer 102 Gesamtbetrag 20 EUR"
+    mailboxes = {
+        "[Gmail]/All Mail": (
+            9,
+            {1: _make_msg("Bill_1.pdf", pdf1, message_id="<r1@test>")},
+        )
+    }
+    fakes: list[FakeImap] = []
+
+    def factory(host, port, ssl_context=None, timeout=None):
+        fake = FakeImap(mailboxes, [b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"'])
+        fakes.append(fake)
+        return fake.connect(host, port, ssl_context=ssl_context, timeout=timeout)
+
+    with TestClient(create_app(pdf_root, data_dir)) as client:
+        client.app.state.scanner.wait()
+        client.app.state.vault._kdf_params = TEST_KDF
+        client.app.state.email_sync._imap_factory = factory
+
+        client.post("/api/email/vault/setup", json={"master_password": "first-master-pw"})
+        created = client.post(
+            "/api/email/accounts",
+            json={
+                "name": "Gmail",
+                "provider": "gmail",
+                "username": "u@example.test",
+                "password": "old-app-password",
+                "lookback_years": 2,
+                "trigger_backfill": True,
+            },
+        )
+        assert created.status_code == 201
+        acc_id = created.json()["id"]
+        assert created.json()["has_password"] is True
+        client.app.state.email_sync.wait(timeout=5)
+        assert len(client.get("/api/documents").json()["results"]) == 1
+
+        # Add a second account so sync_all() covers all-missing and mixed cases.
+        acc2 = client.post(
+            "/api/email/accounts",
+            json={
+                "name": "Second",
+                "provider": "gmail",
+                "username": "two@example.test",
+                "password": "second-app-password",
+                "lookback_years": 2,
+                "trigger_backfill": False,
+            },
+        )
+        assert acc2.status_code == 201
+        acc2_id = acc2.json()["id"]
+
+        # Lock vault; reset requires explicit confirm=True.
+        client.post("/api/email/vault/lock")
+        assert client.post("/api/email/vault/reset", json={"confirm": False}).status_code == 400
+        reset = client.post("/api/email/vault/reset", json={"confirm": True})
+        assert reset.status_code == 200 and reset.json()["initialized"] is False
+
+        # Accounts, cursor, and imported PDF remain intact; passwords are cleared.
+        accs = {a["id"]: a for a in client.get("/api/email/accounts").json()["accounts"]}
+        assert set(accs) == {acc_id, acc2_id}
+        assert accs[acc_id]["has_password"] is False
+        assert accs[acc_id]["last_sync_status"] == "password_missing"
+        assert accs[acc2_id]["has_password"] is False
+        assert len(client.get("/api/documents").json()["results"]) == 1
+
+        # New master password; editing metadata without a password keeps password_missing.
+        assert (
+            client.post(
+                "/api/email/vault/setup", json={"master_password": "second-master-pw"}
+            ).status_code
+            == 201
+        )
+        meta_upd = client.put(
+            f"/api/email/accounts/{acc_id}",
+            json={"name": "Renamed Gmail", "lookback_years": 3},
+        )
+        assert meta_upd.status_code == 200
+        assert meta_upd.json()["name"] == "Renamed Gmail"
+        assert meta_upd.json()["has_password"] is False
+        assert meta_upd.json()["last_sync_status"] == "password_missing"
+
+        # sync_all() when all enabled accounts lack passwords reports password_missing.
+        assert client.post(f"/api/email/accounts/{acc_id}/test").status_code == 400
+        client.post("/api/email/sync", json={})
+        client.app.state.email_sync.wait(timeout=5)
+        assert client.get("/api/email/sync").json()["last_status"] == "password_missing"
+
+        # Re-enter password on acc_id only -> clears status and preserves cursor.
+        upd = client.put(
+            f"/api/email/accounts/{acc_id}",
+            json={"password": "new-app-password"},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["has_password"] is True
+        assert upd.json()["last_sync_status"] is None
+
+        # Testing saved account with draft folder override tests the draft folders.
+        override_test = client.post(
+            f"/api/email/accounts/{acc_id}/test",
+            json={"folders": ["CustomFolder"]},
+        )
+        assert override_test.status_code == 200
+        assert override_test.json()["folders"] == ["CustomFolder"]
+
+        # Mixed sync_all() (acc_id ready, acc2_id missing) succeeds with status "ok"
+        # and resumes acc_id incrementally from UID 2:* (cursor at last_uid=1 preserved).
+        mailboxes["[Gmail]/All Mail"][1][2] = _make_msg("Bill_2.pdf", pdf2, message_id="<r2@test>")
+        fakes.clear()
+        client.post("/api/email/sync", json={})
+        client.app.state.email_sync.wait(timeout=5)
+        assert client.get("/api/email/sync").json()["last_status"] == "ok"
+        assert fakes[0].search_calls[0] == (None, "UID", "2:*")
+        assert {d["name"] for d in client.get("/api/documents").json()["results"]} == {
+            "Bill_1.pdf",
+            "Bill_2.pdf",
+        }
+        accs_after = {a["id"]: a for a in client.get("/api/email/accounts").json()["accounts"]}
+        assert accs_after[acc2_id]["last_sync_status"] == "password_missing"

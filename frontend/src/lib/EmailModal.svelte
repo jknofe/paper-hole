@@ -62,6 +62,16 @@
   let lookbackYears = $state(2);
   let customFoldersText = $state('');
 
+  let editingId = $state<number | null>(null);
+  let editProvider = $state<EmailProvider>('gmail');
+  let editName = $state('');
+  let editHost = $state('');
+  let editPort = $state(993);
+  let editUsername = $state('');
+  let editPassword = $state('');
+  let editLookbackYears = $state(2);
+  let editFoldersText = $state('');
+
   let busy = $state(false);
   let notice = $state('');
   let error = $state('');
@@ -218,6 +228,8 @@
       currentPassword = '';
       newPassword = '';
       appPassword = '';
+      editPassword = '';
+      editingId = null;
       rotateOpen = false;
     }
     return () => clearTimeout(logPoll);
@@ -286,7 +298,141 @@
       rotateOpen = false;
       currentPassword = '';
       newPassword = '';
+      editingId = null;
+      editPassword = '';
       onvaultchange(vault.unlocked);
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleResetVault(): Promise<void> {
+    if (!window.confirm(t.email.confirmResetVault)) return;
+    error = '';
+    notice = '';
+    busy = true;
+    try {
+      vault = await api<VaultStatus>('/api/email/vault/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true }),
+      });
+      setupPassword = '';
+      unlockPassword = '';
+      currentPassword = '';
+      newPassword = '';
+      appPassword = '';
+      editPassword = '';
+      editingId = null;
+      rotateOpen = false;
+      onvaultchange(false);
+      notice = t.email.resetVaultSuccess;
+      await refreshAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function startEdit(acc: EmailAccount): void {
+    editingId = acc.id;
+    editProvider = acc.provider;
+    editName = acc.name;
+    editHost = acc.host;
+    editPort = acc.port;
+    editUsername = acc.username;
+    editPassword = '';
+    editLookbackYears = acc.lookback_years;
+    editFoldersText = formatLines(acc.folders);
+    error = '';
+    notice = '';
+  }
+
+  function cancelEdit(): void {
+    editingId = null;
+    editPassword = '';
+  }
+
+  function selectEditProvider(next: EmailProvider): void {
+    editProvider = next;
+    const defaults = providerDefaults(next);
+    editHost = defaults.host;
+    editPort = defaults.port;
+  }
+
+  async function testEditConnection(acc: EmailAccount): Promise<void> {
+    error = '';
+    notice = '';
+    busy = true;
+    try {
+      const folders = parseLines(editFoldersText);
+      if (editPassword) {
+        const res = await api<{ ok: boolean; folder_count: number }>('/api/email/accounts/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: editProvider,
+            host: editHost,
+            port: Number(editPort),
+            username: editUsername,
+            password: editPassword,
+            folders: folders.length ? folders : null,
+          }),
+        });
+        notice = t.email.testOk(res.folder_count);
+      } else if (acc.has_password) {
+        const res = await api<{ ok: boolean; folder_count: number }>(
+          `/api/email/accounts/${acc.id}/test`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: editProvider,
+              host: editHost,
+              port: Number(editPort),
+              username: editUsername,
+              folders: folders.length ? folders : null,
+            }),
+          },
+        );
+        notice = t.email.testOk(res.folder_count);
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : t.email.requestFailed;
+    } finally {
+      busy = false;
+      void fetchLogs(pollToken).catch(() => {});
+    }
+  }
+
+  async function handleSaveEdit(event: SubmitEvent, acc: EmailAccount): Promise<void> {
+    event.preventDefault();
+    error = '';
+    notice = '';
+    busy = true;
+    try {
+      const folders = parseLines(editFoldersText);
+      await api<EmailAccount>(`/api/email/accounts/${acc.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editName,
+          provider: editProvider,
+          host: editHost,
+          port: Number(editPort),
+          username: editUsername,
+          password: editPassword || null,
+          folders,
+          lookback_years: Number(editLookbackYears),
+        }),
+      });
+      editPassword = '';
+      editingId = null;
+      notice = t.email.accountSaved;
+      await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : t.email.requestFailed;
     } finally {
@@ -446,6 +592,7 @@
     notice = '';
     try {
       await api(`/api/email/accounts/${id}`, { method: 'DELETE' });
+      if (editingId === id) cancelEdit();
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : t.email.requestFailed;
@@ -557,6 +704,14 @@
                 />
               </label>
               <div class="modal-actions">
+                <button
+                  type="button"
+                  class="button danger"
+                  disabled={busy}
+                  onclick={() => void handleResetVault()}
+                >
+                  {t.email.resetVault}
+                </button>
                 <button type="submit" class="button primary" disabled={busy}>
                   {t.email.unlock}
                 </button>
@@ -634,7 +789,7 @@
             <button
               type="button"
               class="button"
-              disabled={!vault.unlocked || Boolean(syncStatus?.running) || !accounts.length}
+              disabled={!vault.unlocked || Boolean(syncStatus?.running) || !accounts.some((a) => a.has_password)}
               onclick={() => void triggerSync(null)}
             >
               {syncStatus?.running ? t.email.syncing : t.email.syncNow}
@@ -661,8 +816,10 @@
                     <span class="account-meta">
                       {t.email.providers[acc.provider]} · {acc.username}
                     </span>
-                    <span class="account-meta">
-                      {#if acc.last_sync_status === 'vault_locked'}
+                    <span class={['account-meta', { 'status-warn': !acc.has_password || acc.last_sync_status === 'password_missing' }]}>
+                      {#if !acc.has_password || acc.last_sync_status === 'password_missing'}
+                        {t.email.passwordMissing}
+                      {:else if acc.last_sync_status === 'vault_locked'}
                         {t.email.vaultLockedStatus}
                       {:else if acc.last_sync_at}
                         {acc.last_sync_status} · {t.email.importedCount(acc.last_imported_count)}{acc.last_sync_error ? ` · ${acc.last_sync_error}` : ''}
@@ -676,6 +833,14 @@
                       type="button"
                       class="button"
                       disabled={!vault.unlocked || busy}
+                      onclick={() => (editingId === acc.id ? cancelEdit() : startEdit(acc))}
+                    >
+                      {editingId === acc.id ? t.email.cancelEdit : t.email.editAccount}
+                    </button>
+                    <button
+                      type="button"
+                      class="button"
+                      disabled={!vault.unlocked || !acc.has_password || busy}
                       onclick={() => void testSavedAccount(acc.id)}
                     >
                       {t.email.testConnection}
@@ -683,7 +848,7 @@
                     <button
                       type="button"
                       class="button"
-                      disabled={!vault.unlocked || Boolean(syncStatus?.running)}
+                      disabled={!vault.unlocked || !acc.has_password || Boolean(syncStatus?.running)}
                       onclick={() => void triggerSync(acc.id)}
                     >
                       {t.email.syncNow}
@@ -696,6 +861,95 @@
                       {t.email.deleteAccount}
                     </button>
                   </div>
+                  {#if editingId === acc.id && vault.unlocked}
+                    <form
+                      class="modal-form nested account-edit-form"
+                      onsubmit={(e) => void handleSaveEdit(e, acc)}
+                    >
+                      <div class="modal-grid">
+                        <label>
+                          <span>{t.email.provider}</span>
+                          <select
+                            value={editProvider}
+                            onchange={(e) => selectEditProvider((e.currentTarget as HTMLSelectElement).value as EmailProvider)}
+                          >
+                            <option value="gmail">{t.email.providers.gmail}</option>
+                            <option value="icloud">{t.email.providers.icloud}</option>
+                            <option value="custom">{t.email.providers.custom}</option>
+                          </select>
+                        </label>
+                        <label>
+                          <span>{t.email.accountName}</span>
+                          <input type="text" bind:value={editName} />
+                        </label>
+                        <label>
+                          <span>{t.email.host}</span>
+                          <input type="text" required bind:value={editHost} />
+                        </label>
+                        <label>
+                          <span>{t.email.port}</span>
+                          <input type="number" min="1" max="65535" required bind:value={editPort} />
+                        </label>
+                        <label>
+                          <span>{t.email.username}</span>
+                          <input type="text" required autocomplete="off" bind:value={editUsername} />
+                        </label>
+                        <div class="modal-field">
+                          <label for="edit-app-password-{acc.id}">{t.email.appPassword}</label>
+                          <input
+                            id="edit-app-password-{acc.id}"
+                            type="password"
+                            required={!acc.has_password}
+                            placeholder={acc.has_password ? t.email.keepExistingPassword : t.email.enterNewAppPassword}
+                            autocomplete="off"
+                            bind:value={editPassword}
+                          />
+                          <span class="field-links">
+                            {t.email.createAppPassword}
+                            <a
+                              href={APP_PASSWORD_URLS.gmail}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class={{ active: editProvider === 'gmail' }}
+                              title={t.email.googleAppPassword}
+                            >Google ↗</a>
+                            ·
+                            <a
+                              href={APP_PASSWORD_URLS.icloud}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class={{ active: editProvider === 'icloud' }}
+                              title={t.email.appleAppPassword}
+                            >Apple ↗</a>
+                          </span>
+                        </div>
+                        <label>
+                          <span>{t.email.lookbackYears}</span>
+                          <input type="number" min="1" max="20" required bind:value={editLookbackYears} />
+                        </label>
+                      </div>
+                      <label>
+                        <span>{t.email.customFolders}</span>
+                        <textarea rows="2" bind:value={editFoldersText}></textarea>
+                      </label>
+                      <div class="modal-actions">
+                        <button
+                          type="button"
+                          class="button"
+                          disabled={busy || (!editPassword && !acc.has_password) || !editUsername || !editHost}
+                          onclick={() => void testEditConnection(acc)}
+                        >
+                          {t.email.testConnection}
+                        </button>
+                        <button type="button" class="button" disabled={busy} onclick={cancelEdit}>
+                          {t.email.cancelEdit}
+                        </button>
+                        <button type="submit" class="button primary" disabled={busy}>
+                          {t.email.saveAccount}
+                        </button>
+                      </div>
+                    </form>
+                  {/if}
                 </li>
               {/each}
             </ul>
