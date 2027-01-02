@@ -1,13 +1,17 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import {
     APP_PASSWORD_URLS,
     formatAutoLock,
     formatLines,
+    formatLogTime,
+    mergeLogEntries,
     parseLines,
     providerDefaults,
     type EmailAccount,
+    type EmailLogEntry,
+    type EmailLogsResponse,
     type EmailProvider,
     type EmailSettings,
     type EmailSyncStatus,
@@ -37,6 +41,10 @@
   let syncStatus = $state<EmailSyncStatus | null>(null);
   let settings = $state<EmailSettings | null>(null);
   let patternsText = $state('');
+  let logs = $state.raw<EmailLogEntry[]>([]);
+  let lastLogSeq = $state(0);
+  let followLog = $state(true);
+  let logEl: HTMLDivElement | undefined = $state.raw();
 
   let setupPassword = $state('');
   let setupAutoLock = $state<number | null>(null);
@@ -57,7 +65,8 @@
   let busy = $state(false);
   let notice = $state('');
   let error = $state('');
-  let syncPoll: ReturnType<typeof setTimeout> | undefined;
+  let logPoll: ReturnType<typeof setTimeout> | undefined;
+  let pollToken = 0;
 
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, init);
@@ -76,55 +85,134 @@
     return response.json() as Promise<T>;
   }
 
-  async function refreshAll(): Promise<void> {
+  async function scrollLogToBottom(): Promise<void> {
+    if (!followLog) return;
+    await tick();
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function handleLogScroll(): void {
+    if (!logEl) return;
+    const distance = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight;
+    followLog = distance <= 24;
+  }
+
+  function toggleFollowLog(): void {
+    followLog = !followLog;
+    if (followLog) void scrollLogToBottom();
+  }
+
+  async function fetchLogs(token: number): Promise<void> {
+    let res = await api<EmailLogsResponse>(`/api/email/logs?after=${lastLogSeq}`);
+    if (token !== pollToken || !open) return;
+    if (res.next_seq < lastLogSeq) {
+      // Backend restarted and its in-memory sequence counter reset to 0.
+      logs = [];
+      lastLogSeq = 0;
+      res = await api<EmailLogsResponse>('/api/email/logs?after=0');
+      if (token !== pollToken || !open) return;
+    }
+    const hadNew = res.entries.length > 0;
+    const cleared = res.oldest_seq > lastLogSeq && lastLogSeq > 0 && res.entries.length === 0;
+    if (hadNew || cleared) {
+      logs = mergeLogEntries(logs, res.entries, res.oldest_seq);
+    }
+    if (res.next_seq > lastLogSeq) lastLogSeq = res.next_seq;
+    const wasRunning = Boolean(syncStatus?.running);
+    if (res.running !== wasRunning || res.running) {
+      const nextSync = await api<EmailSyncStatus>('/api/email/sync');
+      if (token !== pollToken || !open) return;
+      syncStatus = nextSync;
+      if ((wasRunning || res.running) && !nextSync.running) {
+        const nextAccounts = await api<{ accounts: EmailAccount[] }>('/api/email/accounts');
+        if (token !== pollToken || !open) return;
+        accounts = nextAccounts.accounts;
+        onsynced();
+      }
+    }
+    if (hadNew) void scrollLogToBottom();
+  }
+
+  function scheduleLogPoll(token: number, running: boolean): void {
+    clearTimeout(logPoll);
+    if (!open || token !== pollToken) return;
+    logPoll = setTimeout(() => {
+      void (async () => {
+        try {
+          await fetchLogs(token);
+        } catch {
+          // Keep polling on transient errors while modal is open.
+        }
+        if (open && token === pollToken) {
+          scheduleLogPoll(token, Boolean(syncStatus?.running));
+        }
+      })();
+    }, running ? 750 : 2500);
+  }
+
+  async function clearLogs(): Promise<void> {
+    const token = ++pollToken;
+    clearTimeout(logPoll);
     try {
-      const [nextVault, nextAccounts, nextSync, nextSettings] = await Promise.all([
+      const res = await api<{ cleared: boolean; next_seq: number }>('/api/email/logs', {
+        method: 'DELETE',
+      });
+      if (token !== pollToken || !open) return;
+      logs = [];
+      lastLogSeq = res.next_seq;
+    } catch (err) {
+      if (token === pollToken && open) {
+        error = err instanceof Error ? err.message : t.email.requestFailed;
+      }
+    } finally {
+      if (token === pollToken && open) {
+        scheduleLogPoll(token, Boolean(syncStatus?.running));
+      }
+    }
+  }
+
+  async function refreshAll(): Promise<void> {
+    const token = pollToken;
+    try {
+      const [nextVault, nextAccounts, nextSync, nextSettings, initialLogs] = await Promise.all([
         api<VaultStatus>('/api/email/vault'),
         api<{ accounts: EmailAccount[] }>('/api/email/accounts'),
         api<EmailSyncStatus>('/api/email/sync'),
         api<EmailSettings>('/api/email/settings'),
+        api<EmailLogsResponse>(`/api/email/logs?after=${lastLogSeq}`),
       ]);
+      if (token !== pollToken || !open) return;
+      let nextLogs = initialLogs;
+      if (nextLogs.next_seq < lastLogSeq) {
+        logs = [];
+        lastLogSeq = 0;
+        nextLogs = await api<EmailLogsResponse>('/api/email/logs?after=0');
+        if (token !== pollToken || !open) return;
+      }
       vault = nextVault;
       onvaultchange(nextVault.unlocked);
       accounts = nextAccounts.accounts;
       syncStatus = nextSync;
       settings = nextSettings;
       patternsText = formatLines(nextSettings.exclusion_patterns);
-      scheduleSyncPoll(nextSync.running);
+      logs = mergeLogEntries(logs, nextLogs.entries, nextLogs.oldest_seq);
+      if (nextLogs.next_seq > lastLogSeq) lastLogSeq = nextLogs.next_seq;
+      void scrollLogToBottom();
+      scheduleLogPoll(token, nextSync.running);
     } catch (err) {
       error = err instanceof Error ? err.message : t.email.requestFailed;
     }
-  }
-
-  function scheduleSyncPoll(running: boolean): void {
-    clearTimeout(syncPoll);
-    if (!running || !open) return;
-    syncPoll = setTimeout(() => {
-      void (async () => {
-        try {
-          const nextSync = await api<EmailSyncStatus>('/api/email/sync');
-          syncStatus = nextSync;
-          if (!nextSync.running) {
-            const nextAccounts = await api<{ accounts: EmailAccount[] }>('/api/email/accounts');
-            accounts = nextAccounts.accounts;
-            onsynced();
-          } else {
-            scheduleSyncPoll(true);
-          }
-        } catch {
-          // Stop polling silently on transient failure.
-        }
-      })();
-    }, 1000);
   }
 
   $effect(() => {
     if (open) {
       error = '';
       notice = '';
+      pollToken += 1;
       untrack(() => void refreshAll());
     } else {
-      clearTimeout(syncPoll);
+      pollToken += 1;
+      clearTimeout(logPoll);
       setupPassword = '';
       unlockPassword = '';
       currentPassword = '';
@@ -132,6 +220,7 @@
       appPassword = '';
       rotateOpen = false;
     }
+    return () => clearTimeout(logPoll);
   });
 
   function selectProvider(next: EmailProvider): void {
@@ -272,6 +361,7 @@
       error = err instanceof Error ? err.message : t.email.requestFailed;
     } finally {
       busy = false;
+      void fetchLogs(pollToken).catch(() => {});
     }
   }
 
@@ -323,21 +413,30 @@
       error = err instanceof Error ? err.message : t.email.requestFailed;
     } finally {
       busy = false;
+      void fetchLogs(pollToken).catch(() => {});
     }
   }
 
   async function triggerSync(accountId: number | null): Promise<void> {
     error = '';
     notice = '';
+    const token = ++pollToken;
+    clearTimeout(logPoll);
     try {
-      syncStatus = await api<EmailSyncStatus>('/api/email/sync', {
+      const nextSync = await api<EmailSyncStatus>('/api/email/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ account_id: accountId }),
       });
-      scheduleSyncPoll(true);
+      if (token !== pollToken || !open) return;
+      syncStatus = nextSync;
+      void fetchLogs(token).catch(() => {});
+      scheduleLogPoll(token, true);
     } catch (err) {
-      error = err instanceof Error ? err.message : t.email.requestFailed;
+      if (token === pollToken && open) {
+        error = err instanceof Error ? err.message : t.email.requestFailed;
+        scheduleLogPoll(token, Boolean(syncStatus?.running));
+      }
     }
   }
 
@@ -689,6 +788,51 @@
               </form>
             </details>
           {/if}
+        </div>
+
+        <div class="modal-card">
+          <div class="modal-row-between">
+            <h3 class="log-heading">
+              {#if syncStatus?.running}<span class="live-dot" aria-hidden="true"></span>{/if}
+              {t.email.logTitle}
+            </h3>
+            <div class="account-actions">
+              <button
+                type="button"
+                class={['button', 'log-btn', { active: followLog }]}
+                aria-pressed={followLog}
+                onclick={toggleFollowLog}
+              >
+                {t.email.logFollow}
+              </button>
+              <button
+                type="button"
+                class="button log-btn"
+                disabled={!logs.length}
+                onclick={() => void clearLogs()}
+              >
+                {t.email.logClear}
+              </button>
+            </div>
+          </div>
+          <div
+            class="sync-log"
+            role="log"
+            aria-live="polite"
+            bind:this={logEl}
+            onscroll={handleLogScroll}
+          >
+            {#if logs.length}
+              {#each logs as entry (entry.seq)}
+                <div class="sync-log-line log-{entry.level}">
+                  <span class="log-ts">{formatLogTime(entry.ts)}</span>
+                  <span class="log-msg">{entry.message}</span>
+                </div>
+              {/each}
+            {:else}
+              <p class="sync-log-empty">{t.email.logEmpty}</p>
+            {/if}
+          </div>
         </div>
 
         <details class="modal-card modal-details">

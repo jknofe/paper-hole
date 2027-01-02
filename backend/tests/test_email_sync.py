@@ -575,3 +575,147 @@ def test_imap_date_format_is_locale_independent():
 
     assert format_imap_date(date(2026, 3, 5)) == "05-Mar-2026"
     assert format_imap_date(date(2026, 12, 31)) == "31-Dec-2026"
+
+
+def test_sync_logs_stream_cursor_clear_and_no_secrets(tmp_path, poppler):
+    pdf_root = tmp_path / "pdfs"
+    pdf_root.mkdir()
+    data_dir = tmp_path / "data"
+    invoice_pdf = b"%PDF-1.4\nRechnungsnummer 404 Gesamtbetrag 20 EUR"
+    agb_pdf = b"%PDF-1.4\nAGB text"
+
+    img_msg = EmailMessage()
+    img_msg["From"] = "news@example.test"
+    img_msg["Subject"] = "Inline image test"
+    img_msg["Message-ID"] = "<img@test>"
+    img_msg.set_content("body")
+    img_msg.add_attachment(
+        b"\x89PNG\r\n\x1a\n", maintype="image", subtype="png", filename="logo.png"
+    )
+    img_msg.add_attachment(invoice_pdf, maintype="application", subtype="pdf", filename="Bill.pdf")
+
+    mailboxes = {
+        "[Gmail]/All Mail": (
+            7,
+            {
+                1: img_msg.as_bytes(),
+                2: _make_msg("AGB_2026.pdf", agb_pdf, message_id="<agb@test>"),
+                3: _make_msg("Bill_dup.pdf", invoice_pdf, message_id="<dup@test>"),
+            },
+        )
+    }
+
+    def factory(host, port, ssl_context=None, timeout=None):
+        fake = FakeImap(mailboxes, [b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"'])
+        return fake.connect(host, port, ssl_context=ssl_context, timeout=timeout)
+
+    master_pw = "log-test-master-secret"
+    app_pw = "log-test-app-secret-999"
+
+    with TestClient(create_app(pdf_root, data_dir)) as client:
+        client.app.state.scanner.wait()
+        client.app.state.vault._kdf_params = TEST_KDF
+        client.app.state.email_sync._imap_factory = factory
+
+        client.post("/api/email/vault/setup", json={"master_password": master_pw})
+        client.post(
+            "/api/email/accounts",
+            json={
+                "name": "LogGmail",
+                "provider": "gmail",
+                "username": "log@example.test",
+                "password": app_pw,
+                "lookback_years": 2,
+                "trigger_backfill": True,
+            },
+        )
+        client.app.state.email_sync.wait(timeout=5)
+
+        logs_res = client.get("/api/email/logs")
+        assert logs_res.status_code == 200
+        assert logs_res.headers["cache-control"] == "no-store"
+        payload = logs_res.json()
+        messages = [entry["message"] for entry in payload["entries"]]
+        joined = "\n".join(messages)
+
+        assert "Sync started (backfill)" in joined
+        assert "+ Imported Bill.pdf (UID 1)" in joined
+        assert "- Skipped AGB_2026.pdf (UID 2" in joined
+        assert "= Duplicate Bill_dup.pdf (UID 3" in joined
+        assert "Sync finished (ok):" in joined
+        # Inline images must not spam the live log.
+        assert "logo.png" not in joined
+        # Secrets must never appear in logs.
+        assert master_pw not in joined
+        assert app_pw not in joined
+        assert "LOGIN" not in joined
+
+        # Cursor returns only newer entries.
+        cursor = payload["next_seq"]
+        assert client.get(f"/api/email/logs?after={cursor}").json()["entries"] == []
+
+        # Clear empties buffer while preserving monotonic next_seq.
+        cleared = client.delete("/api/email/logs")
+        assert cleared.status_code == 200
+        assert cleared.json()["next_seq"] == cursor
+        after_clear = client.get("/api/email/logs").json()
+        assert after_clear["entries"] == []
+        assert after_clear["next_seq"] == cursor
+        assert after_clear["oldest_seq"] == cursor + 1
+
+        # Trigger a failed login/test connection and verify no secrets leak into logs.
+        def failing_factory(host, port, ssl_context=None, timeout=None):
+            class FailingImap(FakeImap):
+                def login(self, username, password):
+                    raise RuntimeError(f"bad auth {password}")
+
+            return FailingImap({}, []).connect(host, port, ssl_context=ssl_context, timeout=timeout)
+
+        client.app.state.email_sync._imap_factory = failing_factory
+        client.post(
+            "/api/email/accounts/test",
+            json={
+                "provider": "gmail",
+                "username": "log@example.test",
+                "password": app_pw,
+            },
+        )
+        fail_logs = "\n".join(
+            entry["message"]
+            for entry in client.get(f"/api/email/logs?after={cursor}").json()["entries"]
+        )
+        assert "Test connection failed" in fail_logs
+        assert app_pw not in fail_logs
+
+
+def test_sync_log_sanitization_truncation_and_ring_wrap(tmp_path, poppler):
+    from paper_hole.email_sync import MAX_LOG_ENTRIES, MAX_LOG_LENGTH
+
+    pdf_root = tmp_path / "pdfs"
+    pdf_root.mkdir()
+    data_dir = tmp_path / "data"
+    scanner = index.Scanner(pdf_root, data_dir)
+    vault = CredentialVault(scanner.database, kdf_params=TEST_KDF)
+    service = EmailSyncService(
+        scanner.database,
+        data_dir / "email_pdfs",
+        scanner.thumbs,
+        scanner,
+        vault,
+    )
+
+    service._log("hello\r\nworld\x00!")
+    service._log("a" * (MAX_LOG_LENGTH + 50))
+    first = service.get_logs()
+    assert first["entries"][0]["message"] == "hello world !"
+    assert len(first["entries"][1]["message"]) == MAX_LOG_LENGTH
+    assert first["entries"][1]["message"].endswith("…")
+
+    for i in range(MAX_LOG_ENTRIES + 10):
+        service._log(f"line-{i}")
+    wrapped = service.get_logs()
+    assert len(wrapped["entries"]) == MAX_LOG_ENTRIES
+    assert wrapped["oldest_seq"] == 13
+    assert wrapped["next_seq"] == MAX_LOG_ENTRIES + 12
+    assert wrapped["entries"][0]["seq"] == 13
+    assert wrapped["entries"][-1]["message"] == f"line-{MAX_LOG_ENTRIES + 9}"

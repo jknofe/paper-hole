@@ -51,6 +51,50 @@ export interface EmailSettings {
   keep_patterns: string[];
 }
 
+export type EmailLogLevel = 'info' | 'ok' | 'warn' | 'error';
+
+export interface EmailLogEntry {
+  seq: number;
+  ts: string;
+  level: EmailLogLevel;
+  message: string;
+}
+
+export interface EmailLogsResponse {
+  entries: EmailLogEntry[];
+  next_seq: number;
+  oldest_seq: number;
+  running: boolean;
+}
+
+export const MAX_CLIENT_LOGS = 500;
+
+export function mergeLogEntries(
+  existing: readonly EmailLogEntry[],
+  incoming: readonly EmailLogEntry[],
+  oldestSeq?: number,
+): EmailLogEntry[] {
+  const base =
+    oldestSeq !== undefined ? existing.filter((entry) => entry.seq >= oldestSeq) : [...existing];
+  let lastSeq = base.length ? base[base.length - 1].seq : 0;
+  for (const entry of incoming) {
+    if (entry.seq > lastSeq) {
+      base.push(entry);
+      lastSeq = entry.seq;
+    }
+  }
+  return base.length > MAX_CLIENT_LOGS ? base.slice(base.length - MAX_CLIENT_LOGS) : base;
+}
+
+export function formatLogTime(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(11, 19);
+  const hh = String(parsed.getHours()).padStart(2, '0');
+  const mm = String(parsed.getMinutes()).padStart(2, '0');
+  const ss = String(parsed.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
 export function providerDefaults(provider: EmailProvider): { host: string; port: number } {
   if (provider === 'gmail') return { host: 'imap.gmail.com', port: 993 };
   if (provider === 'icloud') return { host: 'imap.mail.me.com', port: 993 };

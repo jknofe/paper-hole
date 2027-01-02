@@ -365,6 +365,14 @@ def create_app(
     def email_sync_status() -> dict:
         return email_sync.status()
 
+    @app.get("/api/email/logs")
+    def email_logs(after: int = 0) -> dict:
+        return email_sync.get_logs(after=max(0, after))
+
+    @app.delete("/api/email/logs")
+    def email_logs_clear() -> dict:
+        return email_sync.clear_logs()
+
     @app.post("/api/email/sync", status_code=202)
     def email_sync_start(body: EmailSyncInput | None = None):
         account_id = body.account_id if body else None

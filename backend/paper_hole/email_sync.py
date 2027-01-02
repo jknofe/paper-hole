@@ -5,17 +5,24 @@ import imaplib
 import json
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from . import index
-from .email_filter import DEFAULT_EXCLUSION_PATTERNS, DEFAULT_KEEP_PATTERNS, extract_pdf_attachments
+from .email_filter import (
+    DEFAULT_EXCLUSION_PATTERNS,
+    DEFAULT_KEEP_PATTERNS,
+    extract_pdf_attachments,
+    sanitize_filename,
+)
 from .imap_client import (
     PROVIDERS,
     ImapError,
@@ -33,6 +40,11 @@ log = logging.getLogger("uvicorn.error")
 DEFAULT_LOOKBACK_YEARS = 2
 MAX_LOOKBACK_YEARS = 20
 DEFAULT_SYNC_INTERVAL = 86400.0
+MAX_LOG_ENTRIES = 500
+MAX_LOG_LENGTH = 300
+PROGRESS_LOG_EVERY = 25
+_LOG_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_PDF_SKIP_REASONS = frozenset({"invalid_pdf_header", "too_large", "empty_payload"})
 
 
 def _now_iso() -> str:
@@ -137,6 +149,8 @@ class EmailSyncService:
         self._state_lock = threading.Lock()
         self._sync_thread: threading.Thread | None = None
         self._pending_backfills: list[int] = []
+        self._logs: deque[dict[str, Any]] = deque(maxlen=MAX_LOG_ENTRIES)
+        self._log_seq = 0
         self._status: dict[str, Any] = {
             "running": False,
             "last_status": None,
@@ -161,6 +175,41 @@ class EmailSyncService:
     def _set_status(self, **values: Any) -> None:
         with self._state_lock:
             self._status.update(values)
+
+    def _log(self, message: str, level: str = "info") -> None:
+        clean = _LOG_CTRL_RE.sub(" ", message).strip()
+        if not clean:
+            return
+        if len(clean) > MAX_LOG_LENGTH:
+            clean = clean[: MAX_LOG_LENGTH - 1].rstrip() + "…"
+        with self._state_lock:
+            self._log_seq += 1
+            self._logs.append(
+                {
+                    "seq": self._log_seq,
+                    "ts": _now_iso(),
+                    "level": level,
+                    "message": clean,
+                }
+            )
+
+    def get_logs(self, after: int = 0, limit: int = MAX_LOG_ENTRIES) -> dict[str, Any]:
+        capped = max(1, min(int(limit), MAX_LOG_ENTRIES))
+        cursor = max(0, int(after))
+        with self._state_lock:
+            oldest_seq = self._logs[0]["seq"] if self._logs else self._log_seq + 1
+            entries = [dict(entry) for entry in self._logs if entry["seq"] > cursor][:capped]
+            return {
+                "entries": entries,
+                "next_seq": self._log_seq,
+                "oldest_seq": oldest_seq,
+                "running": bool(self._status["running"]),
+            }
+
+    def clear_logs(self) -> dict[str, Any]:
+        with self._state_lock:
+            self._logs.clear()
+            return {"cleared": True, "next_seq": self._log_seq}
 
     def get_settings(self) -> dict[str, Any]:
         with index.connect(self.database) as db:
@@ -370,17 +419,29 @@ class EmailSyncService:
             raise ValueError("username is required")
         if not password:
             raise ValueError("password is required")
-        conn = connect_imap(
-            resolved_host,
-            resolved_port,
-            clean_user,
-            password,
-            imap_factory=self._imap_factory,
-        )
+        self._log(f"Test connection -> {resolved_host}:{resolved_port} ({prov})")
+        try:
+            conn = connect_imap(
+                resolved_host,
+                resolved_port,
+                clean_user,
+                password,
+                imap_factory=self._imap_factory,
+            )
+        except ImapError as exc:
+            self._log(f"Test connection failed: {exc}", level="error")
+            raise
         try:
             listed = list_folders(conn)
             selected = resolve_folders(listed, prov, _normalize_folders(folders))
+            preview = ", ".join(selected[:5])
+            if len(selected) > 5:
+                preview += f", +{len(selected) - 5} more"
+            self._log(f"Test connection OK: {len(selected)} folder(s) ({preview})", level="ok")
             return {"ok": True, "folders": selected, "folder_count": len(selected)}
+        except ImapError as exc:
+            self._log(f"Test connection failed: {exc}", level="error")
+            raise
         finally:
             _safe_logout(conn)
 
@@ -511,6 +572,7 @@ class EmailSyncService:
             uidvalidity_resets=0,
             errors=[],
         )
+        self._log(f"Sync skipped ({trigger}): vault is locked", level="warn")
         return summary
 
     def sync_all(self, *, trigger: str = "scheduled") -> dict[str, Any]:
@@ -518,7 +580,17 @@ class EmailSyncService:
             return self._mark_vault_locked(trigger)
 
         with self._sync_lock:
-            self._set_status(running=True, last_trigger=trigger)
+            self._set_status(
+                running=True,
+                last_status="running",
+                last_trigger=trigger,
+                imported=0,
+                duplicates=0,
+                skipped=0,
+                uidvalidity_resets=0,
+                errors=[],
+            )
+            self._log(f"Sync started ({trigger})")
             totals = {
                 "status": "ok",
                 "imported": 0,
@@ -527,6 +599,7 @@ class EmailSyncService:
                 "uidvalidity_resets": 0,
                 "errors": [],
             }
+            live_totals = {"imported": 0, "duplicates": 0, "skipped": 0}
             try:
                 with index.connect(self.database) as db:
                     account_ids = [
@@ -539,7 +612,7 @@ class EmailSyncService:
                     if not self.vault.is_unlocked():
                         totals["status"] = "vault_locked"
                         break
-                    result = self._sync_one_locked(account_id)
+                    result = self._sync_one_locked(account_id, live_totals=live_totals)
                     totals["imported"] += result["imported"]
                     totals["duplicates"] += result["duplicates"]
                     totals["skipped"] += result["skipped"]
@@ -554,8 +627,19 @@ class EmailSyncService:
             except Exception as exc:
                 totals["status"] = "error"
                 totals["errors"].append(f"sync failed: {type(exc).__name__}")
+                self._log(f"Sync aborted: {type(exc).__name__}", level="error")
                 raise
             finally:
+                fin_level = (
+                    "ok"
+                    if totals["status"] == "ok"
+                    else ("warn" if totals["status"] == "vault_locked" else "error")
+                )
+                self._log(
+                    f"Sync finished ({totals['status']}): +{totals['imported']} imported, "
+                    f"{totals['duplicates']} duplicates, {totals['skipped']} skipped",
+                    level=fin_level,
+                )
                 self._set_status(
                     running=False,
                     last_status=totals["status"],
@@ -574,7 +658,17 @@ class EmailSyncService:
             return self._mark_vault_locked(trigger, account_id=account_id)
 
         with self._sync_lock:
-            self._set_status(running=True, last_trigger=trigger)
+            self._set_status(
+                running=True,
+                last_status="running",
+                last_trigger=trigger,
+                imported=0,
+                duplicates=0,
+                skipped=0,
+                uidvalidity_resets=0,
+                errors=[],
+            )
+            self._log(f"Sync started ({trigger})")
             result: dict[str, Any] = {
                 "status": "error",
                 "imported": 0,
@@ -583,13 +677,25 @@ class EmailSyncService:
                 "uidvalidity_resets": 0,
                 "errors": [],
             }
+            live_totals = {"imported": 0, "duplicates": 0, "skipped": 0}
             try:
-                result = self._sync_one_locked(account_id)
+                result = self._sync_one_locked(account_id, live_totals=live_totals)
             except Exception as exc:
                 result["status"] = "error"
                 result["errors"].append(f"sync failed: {type(exc).__name__}")
+                self._log(f"Sync aborted: {type(exc).__name__}", level="error")
                 raise
             finally:
+                fin_level = (
+                    "ok"
+                    if result["status"] == "ok"
+                    else ("warn" if result["status"] == "vault_locked" else "error")
+                )
+                self._log(
+                    f"Sync finished ({result['status']}): +{result['imported']} imported, "
+                    f"{result['duplicates']} duplicates, {result['skipped']} skipped",
+                    level=fin_level,
+                )
                 self._set_status(
                     running=False,
                     last_status=result["status"],
@@ -603,7 +709,9 @@ class EmailSyncService:
                 )
             return result
 
-    def _sync_one_locked(self, account_id: int) -> dict[str, Any]:
+    def _sync_one_locked(
+        self, account_id: int, *, live_totals: dict[str, int] | None = None
+    ) -> dict[str, Any]:
         result: dict[str, Any] = {
             "status": "ok",
             "imported": 0,
@@ -619,6 +727,7 @@ class EmailSyncService:
         if account is None:
             result["status"] = "error"
             result["errors"].append(f"account {account_id} not found")
+            self._log(f"! Account {account_id} not found", level="error")
             return result
 
         try:
@@ -634,6 +743,11 @@ class EmailSyncService:
         custom_folders = json.loads(account["folders_json"]) if account["folders_json"] else None
         lookback_date = (datetime.now(UTC) - timedelta(days=365 * account["lookback_years"])).date()
         conn: Any = None
+        acc_label = account["name"]
+        self._log(
+            f"Account {acc_label} ({account['provider']} · "
+            f"{account['host']}:{account['port']}): connecting…"
+        )
         try:
             conn = connect_imap(
                 account["host"],
@@ -644,6 +758,7 @@ class EmailSyncService:
             )
             listed = list_folders(conn)
             folders = resolve_folders(listed, account["provider"], custom_folders)
+            self._log(f"Account {acc_label}: scanning {len(folders)} folder(s)")
             for folder in folders:
                 try:
                     self._sync_folder(
@@ -653,19 +768,23 @@ class EmailSyncService:
                         lookback_date,
                         exclusion_patterns,
                         result,
+                        live_totals=live_totals,
                     )
                 except ImapError as exc:
                     log.warning(
                         "email folder %s failed for account %d: %s", folder, account_id, exc
                     )
+                    self._log(f"! {acc_label} [{folder}]: {exc}", level="error")
                     result["status"] = "error"
                     result["errors"].append(str(exc))
         except ImapError as exc:
             log.warning("email sync failed for account %d: %s", account_id, exc)
+            self._log(f"! {acc_label}: {exc}", level="error")
             result["status"] = "error"
             result["errors"].append(str(exc))
         except Exception as exc:
             log.warning("email sync unexpected error for account %d: %s", account_id, type(exc))
+            self._log(f"! {acc_label}: sync failed ({type(exc).__name__})", level="error")
             result["status"] = "error"
             result["errors"].append(f"sync failed: {type(exc).__name__}")
         finally:
@@ -699,6 +818,8 @@ class EmailSyncService:
         lookback_date: Any,
         exclusion_patterns: list[str],
         result: dict[str, Any],
+        *,
+        live_totals: dict[str, int] | None = None,
     ) -> None:
         uidvalidity = select_readonly(conn, folder)
         with index.connect(self.database) as db:
@@ -711,37 +832,83 @@ class EmailSyncService:
         if state is None:
             last_uid = 0
             uids = search_uids(conn, since_date=lookback_date)
+            self._log(
+                f"Folder {folder} (UIDVALIDITY {uidvalidity}): "
+                f"lookback since {lookback_date.isoformat()} -> {len(uids)} message(s)"
+            )
         elif int(state["uidvalidity"]) != uidvalidity:
             # UIDVALIDITY changed: reset cursor and fall back to lookback window.
             result["uidvalidity_resets"] += 1
             last_uid = 0
             self._save_folder_state(account_id, folder, uidvalidity, 0)
             uids = search_uids(conn, since_date=lookback_date)
+            self._log(
+                f"Folder {folder}: UIDVALIDITY changed ({state['uidvalidity']} -> {uidvalidity}), "
+                f"fallback since {lookback_date.isoformat()} -> {len(uids)} message(s)",
+                level="warn",
+            )
         else:
             last_uid = int(state["last_uid"])
             if last_uid == 0:
                 uids = search_uids(conn, since_date=lookback_date)
+                self._log(
+                    f"Folder {folder} (UIDVALIDITY {uidvalidity}): "
+                    f"lookback since {lookback_date.isoformat()} -> {len(uids)} message(s)"
+                )
             else:
                 uids = search_uids(conn, min_uid=last_uid)
+                self._log(
+                    f"Folder {folder} (UIDVALIDITY {uidvalidity}): "
+                    f"incremental UID > {last_uid} -> {len(uids)} new message(s)"
+                )
 
-        for uid in uids:
+        total_uids = len(uids)
+        for idx, uid in enumerate(uids, start=1):
             raw = fetch_raw_message(conn, uid)
             if raw:
                 metadata, accepted, skipped = extract_pdf_attachments(
                     raw, exclusion_patterns=exclusion_patterns
                 )
                 result["skipped"] += len(skipped)
+                if live_totals is not None:
+                    live_totals["skipped"] += len(skipped)
+                for skip in skipped:
+                    if skip.reason.startswith("excluded:") or skip.reason in _PDF_SKIP_REASONS:
+                        self._log(
+                            f"- Skipped {sanitize_filename(skip.filename)} "
+                            f"(UID {uid}, {skip.reason})",
+                            level="warn",
+                        )
                 for attachment in accepted:
                     imported = self._ingest_attachment(
                         account_id, folder, uid, metadata, attachment
                     )
                     if imported:
                         result["imported"] += 1
+                        if live_totals is not None:
+                            live_totals["imported"] += 1
+                        self._log(f"+ Imported {attachment.safe_filename} (UID {uid})", level="ok")
                     else:
                         result["duplicates"] += 1
+                        if live_totals is not None:
+                            live_totals["duplicates"] += 1
+                        self._log(
+                            f"= Duplicate {attachment.safe_filename} (UID {uid}, SHA-256 exists)"
+                        )
+                if live_totals is not None and (accepted or skipped):
+                    self._set_status(
+                        imported=live_totals["imported"],
+                        duplicates=live_totals["duplicates"],
+                        skipped=live_totals["skipped"],
+                    )
             if uid > last_uid:
                 last_uid = uid
                 self._save_folder_state(account_id, folder, uidvalidity, last_uid)
+            if idx % PROGRESS_LOG_EVERY == 0:
+                self._log(
+                    f"Progress {folder}: {idx}/{total_uids} messages checked (UID {uid}) · "
+                    f"+{result['imported']} imported, {result['duplicates']} duplicates"
+                )
 
         if state is None or int(state["uidvalidity"]) != uidvalidity:
             self._save_folder_state(account_id, folder, uidvalidity, last_uid)

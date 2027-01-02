@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { APP_PASSWORD_URLS, formatAutoLock, formatLines, parseLines, providerDefaults } from './email';
+import {
+  APP_PASSWORD_URLS,
+  MAX_CLIENT_LOGS,
+  formatAutoLock,
+  formatLines,
+  formatLogTime,
+  mergeLogEntries,
+  parseLines,
+  providerDefaults,
+  type EmailLogEntry,
+} from './email';
 
 describe('email helpers', () => {
   it('returns preset endpoints for each provider', () => {
@@ -27,5 +37,39 @@ describe('email helpers', () => {
   it('exposes official app-password URLs for Google and Apple', () => {
     expect(APP_PASSWORD_URLS.gmail).toBe('https://myaccount.google.com/apppasswords');
     expect(APP_PASSWORD_URLS.icloud).toBe('https://account.apple.com/account/manage');
+  });
+
+  it('merges, deduplicates, resets, and caps live log entries', () => {
+    const entry = (seq: number): EmailLogEntry => ({
+      seq,
+      ts: '2027-01-02T10:30:05.000Z',
+      level: 'info',
+      message: `line ${seq}`,
+    });
+    const first = mergeLogEntries([], [entry(1), entry(2)]);
+    expect(first.map((e) => e.seq)).toEqual([1, 2]);
+
+    const second = mergeLogEntries(first, [entry(2), entry(3)], 1);
+    expect(second.map((e) => e.seq)).toEqual([1, 2, 3]);
+
+    // Drops entries older than oldestSeq (e.g. after clear or ring wrap).
+    const reset = mergeLogEntries(second, [entry(10)], 10);
+    expect(reset.map((e) => e.seq)).toEqual([10]);
+
+    const many = Array.from({ length: MAX_CLIENT_LOGS + 20 }, (_, i) => entry(i + 1));
+    const capped = mergeLogEntries([], many);
+    expect(capped).toHaveLength(MAX_CLIENT_LOGS);
+    expect(capped[0].seq).toBe(21);
+    expect(capped.at(-1)?.seq).toBe(MAX_CLIENT_LOGS + 20);
+  });
+
+  it('formats log timestamps as HH:MM:SS', () => {
+    const iso = '2027-01-02T10:30:05.000Z';
+    const d = new Date(iso);
+    const expected = [d.getHours(), d.getMinutes(), d.getSeconds()]
+      .map((n) => String(n).padStart(2, '0'))
+      .join(':');
+    expect(formatLogTime(iso)).toBe(expected);
+    expect(formatLogTime('not-a-date')).toBe('');
   });
 });
